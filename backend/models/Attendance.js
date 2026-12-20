@@ -1,6 +1,40 @@
 const mongoose = require("mongoose");
 
 // =====================================================
+// PAYMENT RATE SCHEMA
+// =====================================================
+
+const wageRateSchema = new mongoose.Schema(
+  {
+    effectiveDate: {
+      type: String,
+      required: true,
+    },
+
+    dailyWagePaise: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isInteger,
+    },
+
+    updatedAt: {
+      type: Date,
+      default: Date.now,
+    },
+
+    updatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+  },
+  {
+    _id: false,
+  }
+);
+
+// =====================================================
 // EMPLOYEE SCHEMA
 // =====================================================
 
@@ -43,7 +77,18 @@ const employeeSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Encrypted face descriptor
+    // =================================================
+    // DAILY PAYMENT RATE HISTORY
+    // =================================================
+
+    wageRates: {
+      type: [wageRateSchema],
+      default: [],
+    },
+
+    // =================================================
+    // ENCRYPTED FACE DATA
+    // =================================================
 
     faceTemplate: {
       type: String,
@@ -71,11 +116,14 @@ const employeeSchema = new mongoose.Schema(
   }
 );
 
-// Never return face template in normal responses
+// =====================================================
+// PROTECT FACE DATA IN JSON RESPONSE
+// =====================================================
 
 employeeSchema.set("toJSON", {
   transform: (doc, ret) => {
     delete ret.faceTemplate;
+
     delete ret.__v;
 
     return ret;
@@ -83,7 +131,42 @@ employeeSchema.set("toJSON", {
 });
 
 // =====================================================
-// ATTENDANCE EDIT HISTORY
+// ADVANCE PAYMENT SCHEMA
+// =====================================================
+
+const advancePaymentSchema = new mongoose.Schema(
+  {
+    amountPaise: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isInteger,
+    },
+
+    remark: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    paidAt: {
+      type: Date,
+      default: Date.now,
+    },
+
+    paidBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+  },
+  {
+    _id: true,
+  }
+);
+
+// =====================================================
+// ATTENDANCE EDIT HISTORY SCHEMA
 // =====================================================
 
 const editHistorySchema = new mongoose.Schema(
@@ -137,6 +220,10 @@ const attendanceSchema = new mongoose.Schema(
       required: true,
     },
 
+    // =================================================
+    // PUNCH IN / PUNCH OUT
+    // =================================================
+
     punchIn: {
       type: Date,
       default: null,
@@ -147,9 +234,17 @@ const attendanceSchema = new mongoose.Schema(
       default: null,
     },
 
+    // =================================================
+    // ATTENDANCE STATUS
+    // =================================================
+
     manualStatus: {
       type: String,
-      enum: ["Absent", "Leave", null],
+      enum: [
+        "Absent",
+        "Leave",
+        null,
+      ],
       default: null,
     },
 
@@ -159,17 +254,33 @@ const attendanceSchema = new mongoose.Schema(
       default: "",
     },
 
+    // =================================================
+    // ATTENDANCE METHOD
+    // =================================================
+
     punchInMethod: {
       type: String,
-      enum: ["Face", "Manual", null],
+      enum: [
+        "Face",
+        "Manual",
+        null,
+      ],
       default: null,
     },
 
     punchOutMethod: {
       type: String,
-      enum: ["Face", "Manual", null],
+      enum: [
+        "Face",
+        "Manual",
+        null,
+      ],
       default: null,
     },
+
+    // =================================================
+    // ADMIN DETAILS
+    // =================================================
 
     markedBy: {
       type: mongoose.Schema.Types.ObjectId,
@@ -183,7 +294,18 @@ const attendanceSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Previous attendance details for audit
+    // =================================================
+    // DAILY ADVANCE PAYMENTS
+    // =================================================
+
+    advancePayments: {
+      type: [advancePaymentSchema],
+      default: [],
+    },
+
+    // =================================================
+    // ATTENDANCE EDIT HISTORY
+    // =================================================
 
     editHistory: {
       type: [editHistorySchema],
@@ -196,7 +318,7 @@ const attendanceSchema = new mongoose.Schema(
 );
 
 // =====================================================
-// INDEXES
+// DATABASE INDEXES
 // =====================================================
 
 // Only one attendance record per employee per day
@@ -211,14 +333,14 @@ attendanceSchema.index(
   }
 );
 
-// Monthly and daily report index
+// Daily and monthly report filtering
 
 attendanceSchema.index({
   date: 1,
 });
 
 // =====================================================
-// MODELS
+// EXPORT EMPLOYEE MODEL
 // =====================================================
 
 const Employee =
@@ -228,12 +350,20 @@ const Employee =
     employeeSchema
   );
 
+// =====================================================
+// EXPORT ATTENDANCE MODEL
+// =====================================================
+
 const Attendance =
   mongoose.models.Attendance ||
   mongoose.model(
     "Attendance",
     attendanceSchema
   );
+
+// =====================================================
+// MODULE EXPORTS
+// =====================================================
 
 module.exports = {
   Employee,

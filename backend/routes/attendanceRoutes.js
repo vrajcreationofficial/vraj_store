@@ -12,14 +12,14 @@ const {
 const router = express.Router();
 
 // =====================================================
-// SETTINGS
+// CONFIGURATION
 // =====================================================
 
-const SHIFT_START = "08:00:00";
+const SHIFT_START = "10:00:00";
 
 const SHIFT_END = "18:00:00";
 
-const FULL_DAY_MINUTES = 600;
+const FULL_DAY_MINUTES = 480;
 
 const HALF_DAY_MINUTES = 240;
 
@@ -85,6 +85,7 @@ const handle = (fn) => async (req, res) => {
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
+
         message:
           "Employee code or attendance record already exists.",
       });
@@ -93,7 +94,8 @@ const handle = (fn) => async (req, res) => {
     if (error.name === "ValidationError") {
       return res.status(400).json({
         success: false,
-        message: error.message,
+
+        message: "Invalid attendance details.",
       });
     }
 
@@ -103,11 +105,14 @@ const handle = (fn) => async (req, res) => {
       console.error(
         "ATTENDANCE ERROR:",
         error.name,
-        error.code || ""
+        error.code || "",
+        error.status === 500
+          ? error.message
+          : ""
       );
     }
 
-    return res.status(status).json({
+    res.status(status).json({
       success: false,
 
       message:
@@ -119,13 +124,17 @@ const handle = (fn) => async (req, res) => {
 };
 
 // =====================================================
-// HELPERS
+// COMMON HELPERS
 // =====================================================
 
 const cleanText = (value) =>
   typeof value === "string"
     ? value.trim()
     : "";
+
+// =====================================================
+// VALIDATE MONGODB ID
+// =====================================================
 
 const validateId = (id) => {
   if (
@@ -165,6 +174,10 @@ const getToday = () => {
   return `${values.year}-${values.month}-${values.day}`;
 };
 
+// =====================================================
+// VALIDATE DATE
+// =====================================================
+
 const isValidDate = (date) => {
   if (
     typeof date !== "string" ||
@@ -177,7 +190,9 @@ const isValidDate = (date) => {
     `${date}T00:00:00.000Z`
   );
 
-  if (Number.isNaN(parsed.getTime())) {
+  if (
+    Number.isNaN(parsed.getTime())
+  ) {
     return false;
   }
 
@@ -193,9 +208,15 @@ const validateDate = (date) => {
   }
 
   if (date > getToday()) {
-    fail("Future attendance is not allowed.");
+    fail(
+      "Future attendance is not allowed."
+    );
   }
 };
+
+// =====================================================
+// SHIFT TIMING
+// =====================================================
 
 const getShiftStart = (date) =>
   new Date(
@@ -222,7 +243,7 @@ const addDays = (date, days) => {
 };
 
 // =====================================================
-// CALCULATE ATTENDANCE STATUS
+// ATTENDANCE STATUS CALCULATION
 // =====================================================
 
 const calculateStatus = (record, date) => {
@@ -232,7 +253,7 @@ const calculateStatus = (record, date) => {
 
   const shiftEnd = getShiftEnd(date);
 
-  // Manually marked absent or leave
+  // ABSENT / LEAVE
 
   if (
     record?.manualStatus === "Absent" ||
@@ -247,7 +268,7 @@ const calculateStatus = (record, date) => {
     };
   }
 
-  // No punch in
+  // NO ATTENDANCE
 
   if (!record?.punchIn) {
     return {
@@ -262,7 +283,7 @@ const calculateStatus = (record, date) => {
     };
   }
 
-  // Punch in completed, punch out missing
+  // MISSING PUNCH OUT
 
   if (!record.punchOut) {
     return {
@@ -277,15 +298,11 @@ const calculateStatus = (record, date) => {
     };
   }
 
-  const punchIn = new Date(
-    record.punchIn
-  );
+  const punchIn = new Date(record.punchIn);
 
-  const punchOut = new Date(
-    record.punchOut
-  );
+  const punchOut = new Date(record.punchOut);
 
-  // Count only time within scheduled shift
+  // Count time only between 10 AM and 6 PM
 
   const start = Math.max(
     punchIn.getTime(),
@@ -299,15 +316,19 @@ const calculateStatus = (record, date) => {
     shiftEnd.getTime()
   );
 
-  const workingMinutes = Math.max(
-    0,
+  const workingMinutes = Math.min(
+    FULL_DAY_MINUTES,
 
-    Math.floor(
-      (end - start) / 60000
+    Math.max(
+      0,
+
+      Math.floor(
+        (end - start) / 60000
+      )
     )
   );
 
-  // Full day
+  // FULL DAY
 
   if (
     workingMinutes >= FULL_DAY_MINUTES
@@ -321,7 +342,7 @@ const calculateStatus = (record, date) => {
     };
   }
 
-  // Half day
+  // HALF DAY
 
   if (
     workingMinutes >= HALF_DAY_MINUTES
@@ -335,7 +356,7 @@ const calculateStatus = (record, date) => {
     };
   }
 
-  // Under minimum half-day duration
+  // SHORT HOURS
 
   return {
     status: "Short Hours",
@@ -347,7 +368,164 @@ const calculateStatus = (record, date) => {
 };
 
 // =====================================================
-// VALIDATE FACE DESCRIPTOR
+// PAYMENT AMOUNT VALIDATION
+// =====================================================
+
+const toPaise = (amount) => {
+  const value = String(
+    amount ?? ""
+  ).trim();
+
+  if (
+    !/^\d+(\.\d{1,2})?$/.test(value)
+  ) {
+    fail(
+      "Enter a valid payment amount."
+    );
+  }
+
+  const paise = Math.round(
+    Number(value) * 100
+  );
+
+  if (
+    !Number.isSafeInteger(paise) ||
+    paise <= 0 ||
+    paise > 100000000
+  ) {
+    fail(
+      "Invalid payment amount."
+    );
+  }
+
+  return paise;
+};
+
+// =====================================================
+// GET EMPLOYEE DAILY WAGE BY DATE
+// =====================================================
+
+const getDailyWage = (employee, date) => {
+  const rates = Array.from(
+    employee.wageRates || []
+  )
+    .filter(
+      (rate) =>
+        rate.effectiveDate <= date
+    )
+    .sort((a, b) =>
+      b.effectiveDate.localeCompare(
+        a.effectiveDate
+      )
+    );
+
+  return rates.length > 0
+    ? rates[0].dailyWagePaise
+    : null;
+};
+
+// =====================================================
+// CALCULATE PAYMENT
+// =====================================================
+
+const calculatePayment = (
+  employee,
+  record,
+  date,
+  attendanceResult
+) => {
+  const result =
+    attendanceResult ||
+    calculateStatus(record, date);
+
+  const dailyWagePaise =
+    getDailyWage(employee, date);
+
+  const workingMinutes = Math.min(
+    FULL_DAY_MINUTES,
+
+    Math.max(
+      0,
+
+      Number(result.workingMinutes) || 0
+    )
+  );
+
+  // Actual minutes based payment
+
+  const earnedPaise =
+    dailyWagePaise === null
+      ? 0
+      : Math.round(
+          (
+            dailyWagePaise *
+            workingMinutes
+          ) / FULL_DAY_MINUTES
+        );
+
+  // Total daily advance
+
+  const advancePayments =
+    record?.advancePayments || [];
+
+  const advancePaise =
+    advancePayments.reduce(
+      (total, payment) =>
+        total +
+        Number(payment.amountPaise || 0),
+
+      0
+    );
+
+  // Remaining balance
+
+  const balancePaise =
+    earnedPaise - advancePaise;
+
+  return {
+    wageConfigured:
+      dailyWagePaise !== null,
+
+    dailyWage:
+      dailyWagePaise === null
+        ? null
+        : dailyWagePaise / 100,
+
+    hourlyWage:
+      dailyWagePaise === null
+        ? null
+        : dailyWagePaise / 100 / 8,
+
+    earnedPaise,
+
+    advancePaise,
+
+    balancePaise,
+
+    earnedAmount:
+      earnedPaise / 100,
+
+    advanceAmount:
+      advancePaise / 100,
+
+    balanceAmount:
+      balancePaise / 100,
+
+    paymentPending:
+      result.status === "Punched In" ||
+      result.status === "Missing Punch Out" ||
+      result.status === "Pending" ||
+      (
+        workingMinutes > 0 &&
+        dailyWagePaise === null
+      ),
+
+    advancePayments,
+  };
+};
+
+// =====================================================
+// FACE DESCRIPTOR VALIDATION
 // =====================================================
 
 const validateDescriptor = (descriptor) => {
@@ -355,7 +533,9 @@ const validateDescriptor = (descriptor) => {
     !Array.isArray(descriptor) ||
     descriptor.length !== 128
   ) {
-    fail("Invalid face descriptor.");
+    fail(
+      "Invalid face descriptor."
+    );
   }
 
   if (
@@ -365,19 +545,27 @@ const validateDescriptor = (descriptor) => {
         Number.isFinite(value)
     )
   ) {
-    fail("Invalid face descriptor values.");
+    fail(
+      "Invalid face descriptor values."
+    );
   }
 
   const norm = Math.sqrt(
     descriptor.reduce(
       (sum, value) =>
         sum + value * value,
+
       0
     )
   );
 
-  if (norm <= 0.01 || norm > 10) {
-    fail("Invalid face descriptor.");
+  if (
+    norm <= 0.01 ||
+    norm > 10
+  ) {
+    fail(
+      "Invalid face descriptor."
+    );
   }
 
   return descriptor;
@@ -392,18 +580,23 @@ const getEncryptionKey = () => {
     process.env.FACE_TEMPLATE_KEY || ""
   ).trim();
 
-  if (!/^[a-fA-F0-9]{64}$/.test(key)) {
+  if (
+    !/^[a-fA-F0-9]{64}$/.test(key)
+  ) {
     fail(
       "FACE_TEMPLATE_KEY is missing or invalid.",
       500
     );
   }
 
-  return Buffer.from(key, "hex");
+  return Buffer.from(
+    key,
+    "hex"
+  );
 };
 
 // =====================================================
-// ENCRYPT FACE TEMPLATE
+// ENCRYPT FACE
 // =====================================================
 
 const encryptFace = (descriptor) => {
@@ -413,16 +606,13 @@ const encryptFace = (descriptor) => {
 
   const cipher = crypto.createCipheriv(
     "aes-256-gcm",
-
     key,
-
     iv
   );
 
   const encrypted = Buffer.concat([
     cipher.update(
       JSON.stringify(descriptor),
-
       "utf8"
     ),
 
@@ -441,10 +631,18 @@ const encryptFace = (descriptor) => {
 };
 
 // =====================================================
-// DECRYPT FACE TEMPLATE
+// DECRYPT FACE
 // =====================================================
 
 const decryptFace = (template) => {
+  if (
+    typeof template !== "string"
+  ) {
+    throw new Error(
+      "Invalid face template."
+    );
+  }
+
   const parts = template.split(".");
 
   if (parts.length !== 3) {
@@ -453,7 +651,11 @@ const decryptFace = (template) => {
     );
   }
 
-  const [iv, tag, encrypted] = parts;
+  const [
+    iv,
+    tag,
+    encrypted,
+  ] = parts;
 
   const decipher =
     crypto.createDecipheriv(
@@ -470,7 +672,10 @@ const decryptFace = (template) => {
 
   const decrypted = Buffer.concat([
     decipher.update(
-      Buffer.from(encrypted, "base64")
+      Buffer.from(
+        encrypted,
+        "base64"
+      )
     ),
 
     decipher.final(),
@@ -487,64 +692,74 @@ const decryptFace = (template) => {
 // FACE DISTANCE
 // =====================================================
 
-const faceDistance = (first, second) => {
+const faceDistance = (
+  first,
+  second
+) => {
   let sum = 0;
 
-  for (let i = 0; i < 128; i++) {
+  for (
+    let i = 0;
+    i < 128;
+    i++
+  ) {
     const difference =
       first[i] - second[i];
 
-    sum += difference * difference;
+    sum +=
+      difference * difference;
   }
 
   return Math.sqrt(sum);
 };
 
 // =====================================================
-// FIND MATCHING EMPLOYEE
+// FIND MATCHING FACE
 // =====================================================
 
-const findFaceMatch = async (descriptor) => {
-  const face = validateDescriptor(
-    descriptor
-  );
+const findFaceMatch = async (
+  descriptor
+) => {
+  const face =
+    validateDescriptor(descriptor);
 
   getEncryptionKey();
 
-  const employees = await Employee.find({
-    active: true,
+  const employees =
+    await Employee.find({
+      active: true,
 
-    faceRegistered: true,
+      faceRegistered: true,
 
-    faceConsentAt: {
-      $ne: null,
-    },
+      faceConsentAt: {
+        $ne: null,
+      },
 
-    faceTemplate: {
-      $ne: null,
-    },
-  })
-    .select("+faceTemplate")
-    .lean();
+      faceTemplate: {
+        $ne: null,
+      },
+    })
+      .select("+faceTemplate")
+      .lean();
 
   const matches = [];
 
   for (const employee of employees) {
     try {
-      const storedFace = decryptFace(
-        employee.faceTemplate
-      );
+      const storedFace =
+        decryptFace(
+          employee.faceTemplate
+        );
 
-      const distance = faceDistance(
-        face,
-
-        storedFace
-      );
-
-      // Never expose encrypted face templates
+      const distance =
+        faceDistance(
+          face,
+          storedFace
+        );
 
       const {
         faceTemplate,
+
         ...safeEmployee
       } = employee;
 
@@ -555,7 +770,7 @@ const findFaceMatch = async (descriptor) => {
       });
     } catch {
       fail(
-        "Unable to read registered face data.",
+        "Unable to read registered face data. Check FACE_TEMPLATE_KEY.",
         500
       );
     }
@@ -578,7 +793,7 @@ const findFaceMatch = async (descriptor) => {
     return null;
   }
 
-  // Reject ambiguous matches
+  // Reject uncertain face match
 
   if (
     second &&
@@ -601,20 +816,26 @@ const findFaceMatch = async (descriptor) => {
 const employeeSummary = (employee) => ({
   _id: employee._id,
 
-  employeeCode: employee.employeeCode,
+  employeeCode:
+    employee.employeeCode,
 
   name: employee.name,
 
-  department: employee.department,
+  department:
+    employee.department,
 
-  designation: employee.designation,
+  designation:
+    employee.designation,
 });
 
 // =====================================================
-// FIND ACTIVE EMPLOYEE
+// GET ACTIVE EMPLOYEE
 // =====================================================
 
-const getEmployee = async (id, date) => {
+const getEmployee = async (
+  id,
+  date
+) => {
   validateId(id);
 
   const employee =
@@ -625,7 +846,10 @@ const getEmployee = async (id, date) => {
     });
 
   if (!employee) {
-    fail("Employee not found.", 404);
+    fail(
+      "Employee not found.",
+      404
+    );
   }
 
   if (
@@ -641,7 +865,7 @@ const getEmployee = async (id, date) => {
 };
 
 // =====================================================
-// CREATE PUNCH IN / OUT
+// CREATE PUNCH IN / PUNCH OUT
 // =====================================================
 
 const createPunch = async (
@@ -659,7 +883,9 @@ const createPunch = async (
 
   const now = new Date();
 
-  if (employee.joiningDate > date) {
+  if (
+    employee.joiningDate > date
+  ) {
     fail(
       "Employee joining date has not started."
     );
@@ -687,6 +913,8 @@ const createPunch = async (
         409
       );
     }
+
+    // Existing record may contain advance payment
 
     if (existing) {
       attendance =
@@ -718,7 +946,7 @@ const createPunch = async (
 
       if (!attendance) {
         fail(
-          "Attendance already updated. Please try again.",
+          "Attendance already updated.",
           409
         );
       }
@@ -793,18 +1021,30 @@ const createPunch = async (
       );
     }
   } else {
-    fail("Invalid punch action.");
+    fail(
+      "Invalid punch action."
+    );
   }
+
+  const result =
+    calculateStatus(
+      attendance,
+      date
+    );
 
   return {
     attendance,
 
-    employee: employeeSummary(employee),
+    employee:
+      employeeSummary(employee),
 
-    ...calculateStatus(
+    ...result,
+
+    ...calculatePayment(
+      employee,
       attendance,
-
-      date
+      date,
+      result
     ),
   };
 };
@@ -820,24 +1060,39 @@ router.post(
   handle(async (req, res) => {
     const body = req.body || {};
 
-    const employeeCode = cleanText(
-      body.employeeCode
-    ).toUpperCase();
+    const employeeCode =
+      cleanText(
+        body.employeeCode
+      ).toUpperCase();
 
-    const name = cleanText(body.name);
+    const name =
+      cleanText(body.name);
 
     const joiningDate =
-      body.joiningDate || getToday();
+      body.joiningDate ||
+      getToday();
 
-    if (!employeeCode || !name) {
+    if (
+      !employeeCode ||
+      !name
+    ) {
       fail(
         "Employee code and name are required."
       );
     }
 
-    if (!isValidDate(joiningDate)) {
-      fail("Invalid joining date.");
+    if (
+      !isValidDate(joiningDate)
+    ) {
+      fail(
+        "Invalid joining date."
+      );
     }
+
+    // Daily payment required
+
+    const dailyWagePaise =
+      toPaise(body.dailyWage);
 
     let faceTemplate = null;
 
@@ -845,10 +1100,12 @@ router.post(
 
     let faceConsentAt = null;
 
-    // Optional face enrollment
+    // OPTIONAL FACE REGISTRATION
 
     if (body.descriptor != null) {
-      if (body.consent !== true) {
+      if (
+        body.consent !== true
+      ) {
         fail(
           "Employee consent is required."
         );
@@ -860,7 +1117,9 @@ router.post(
         );
 
       const existingFace =
-        await findFaceMatch(descriptor);
+        await findFaceMatch(
+          descriptor
+        );
 
       if (existingFace) {
         fail(
@@ -883,17 +1142,30 @@ router.post(
 
         name,
 
-        mobile: cleanText(body.mobile),
+        mobile:
+          cleanText(body.mobile),
 
-        designation: cleanText(
-          body.designation
-        ),
+        designation:
+          cleanText(body.designation),
 
-        department: cleanText(
-          body.department
-        ),
+        department:
+          cleanText(body.department),
 
         joiningDate,
+
+        wageRates: [
+          {
+            effectiveDate:
+              joiningDate,
+
+            dailyWagePaise,
+
+            updatedAt: new Date(),
+
+            updatedBy:
+              req.user._id,
+          },
+        ],
 
         faceTemplate,
 
@@ -916,7 +1188,7 @@ router.post(
 );
 
 // =====================================================
-// GET REGISTERED EMPLOYEES
+// GET EMPLOYEES
 // GET /api/attendance/employees
 // =====================================================
 
@@ -924,6 +1196,8 @@ router.get(
   "/employees",
 
   handle(async (req, res) => {
+    const date = getToday();
+
     const employees =
       await Employee.find({
         active: true,
@@ -934,16 +1208,133 @@ router.get(
         })
         .lean();
 
+    const result =
+      employees.map((employee) => {
+        const dailyWagePaise =
+          getDailyWage(
+            employee,
+            date
+          );
+
+        return {
+          ...employee,
+
+          dailyWage:
+            dailyWagePaise === null
+              ? null
+              : dailyWagePaise / 100,
+        };
+      });
+
     res.json({
       success: true,
 
-      employees,
+      employees: result,
+    });
+  })
+);
+
+// =====================================================
+// UPDATE EMPLOYEE DAILY PAYMENT
+// PUT /api/attendance/employees/:id/wage
+// =====================================================
+
+router.put(
+  "/employees/:id/wage",
+
+  handle(async (req, res) => {
+    const employee =
+      await getEmployee(
+        req.params.id
+      );
+
+    const {
+      dailyWage,
+
+      effectiveDate,
+    } = req.body || {};
+
+    validateDate(effectiveDate);
+
+    if (
+      effectiveDate <
+      employee.joiningDate
+    ) {
+      fail(
+        "Payment date cannot be before joining date."
+      );
+    }
+
+    const dailyWagePaise =
+      toPaise(dailyWage);
+
+    const rates = Array.from(
+      employee.wageRates || []
+    ).filter(
+      (rate) =>
+        rate.effectiveDate !==
+        effectiveDate
+    );
+
+    rates.push({
+      effectiveDate,
+
+      dailyWagePaise,
+
+      updatedAt: new Date(),
+
+      updatedBy:
+        req.user._id,
+    });
+
+    rates.sort((a, b) =>
+      a.effectiveDate.localeCompare(
+        b.effectiveDate
+      )
+    );
+
+    const updatedEmployee =
+      await Employee.findOneAndUpdate(
+        {
+          _id: employee._id,
+
+          updatedAt:
+            employee.updatedAt,
+        },
+        {
+          $set: {
+            wageRates: rates,
+          },
+        },
+        {
+          new: true,
+
+          runValidators: true,
+        }
+      );
+
+    if (!updatedEmployee) {
+      fail(
+        "Employee details changed. Refresh and try again.",
+        409
+      );
+    }
+
+    res.json({
+      success: true,
+
+      message:
+        "Employee daily payment updated successfully.",
+
+      employee:
+        updatedEmployee,
     });
   })
 );
 
 // =====================================================
 // REMOVE EMPLOYEE FACE DATA
+// DELETE /api/attendance/employees/:id/face
 // =====================================================
 
 router.delete(
@@ -951,7 +1342,9 @@ router.delete(
 
   handle(async (req, res) => {
     const employee =
-      await getEmployee(req.params.id);
+      await getEmployee(
+        req.params.id
+      );
 
     await Employee.updateOne(
       {
@@ -978,7 +1371,251 @@ router.delete(
 );
 
 // =====================================================
-// AUTOMATIC FACE PUNCH IN / OUT
+// ADD DAILY ADVANCE PAYMENT
+// POST /api/attendance/advance-payment
+// =====================================================
+
+router.post(
+  "/advance-payment",
+
+  handle(async (req, res) => {
+    const {
+      employeeId,
+
+      date,
+
+      amount,
+
+      remark,
+    } = req.body || {};
+
+    validateDate(date);
+
+    const employee =
+      await getEmployee(
+        employeeId,
+        date
+      );
+
+    const amountPaise =
+      toPaise(amount);
+
+    const attendance =
+      await Attendance.findOneAndUpdate(
+        {
+          employeeId:
+            employee._id,
+
+          date,
+        },
+        {
+          $push: {
+            advancePayments: {
+              amountPaise,
+
+              remark:
+                cleanText(remark),
+
+              paidAt:
+                new Date(),
+
+              paidBy:
+                req.user._id,
+            },
+          },
+
+          $set: {
+            updatedBy:
+              req.user._id,
+          },
+
+          $setOnInsert: {
+            markedBy:
+              req.user._id,
+          },
+        },
+        {
+          new: true,
+
+          upsert: true,
+
+          runValidators: true,
+
+          setDefaultsOnInsert: true,
+        }
+      );
+
+    const result =
+      calculateStatus(
+        attendance,
+        date
+      );
+
+    res.json({
+      success: true,
+
+      message:
+        "Advance payment added successfully.",
+
+      attendance,
+
+      ...result,
+
+      ...calculatePayment(
+        employee,
+        attendance,
+        date,
+        result
+      ),
+    });
+  })
+);
+
+// =====================================================
+// EDIT AN EXISTING ADVANCE PAYMENT
+// PUT /api/attendance/advance-payment/:paymentId
+// =====================================================
+
+router.put(
+  "/advance-payment/:paymentId",
+
+  handle(async (req, res) => {
+    const { paymentId } = req.params;
+    const {
+      employeeId,
+      date,
+      amount,
+      remark,
+      reason,
+      expectedAmountPaise,
+      expectedRemark,
+    } = req.body || {};
+
+    validateId(paymentId);
+    validateDate(date);
+
+    const employee = await getEmployee(employeeId, date);
+    const amountPaise = toPaise(amount);
+    const newRemark = cleanText(remark);
+    const editReason = cleanText(reason);
+
+    if (!editReason || editReason.length > 500) {
+      fail("Enter an edit reason (maximum 500 characters).");
+    }
+
+    if (newRemark.length > 500) {
+      fail("Payment remark must be 500 characters or less.");
+    }
+
+    const existing = await Attendance.findOne({
+      employeeId: employee._id,
+      date,
+      "advancePayments._id": paymentId,
+    });
+
+    if (!existing) {
+      fail("Advance payment not found.", 404);
+    }
+
+    const payment = existing.advancePayments.id(paymentId);
+
+    if (!payment) {
+      fail("Advance payment not found.", 404);
+    }
+
+    // Prevent a stale form from overwriting another admin's changes.
+    if (
+      !Number.isSafeInteger(expectedAmountPaise) ||
+      typeof expectedRemark !== "string" ||
+      expectedAmountPaise !== payment.amountPaise ||
+      cleanText(expectedRemark) !== cleanText(payment.remark)
+    ) {
+      fail(
+        "This advance payment has changed. Refresh records and try again.",
+        409
+      );
+    }
+
+    const paymentBefore = {
+      _id: payment._id,
+      amountPaise: payment.amountPaise,
+      remark: payment.remark || "",
+      paidAt: payment.paidAt,
+      paidBy: payment.paidBy,
+    };
+
+    const paymentAfter = {
+      ...paymentBefore,
+      amountPaise,
+      remark: newRemark,
+    };
+
+    const attendanceSnapshot = {
+      punchIn: existing.punchIn,
+      punchOut: existing.punchOut,
+      manualStatus: existing.manualStatus,
+      remark: existing.remark,
+      punchInMethod: existing.punchInMethod,
+      punchOutMethod: existing.punchOutMethod,
+    };
+
+    // Update only this transaction; preserve its original paidAt/paidBy.
+    // Save the old and new amounts in the existing edit history.
+    const attendance = await Attendance.findOneAndUpdate(
+      {
+        _id: existing._id,
+        updatedAt: existing.updatedAt,
+        "advancePayments._id": paymentId,
+      },
+      {
+        $set: {
+          "advancePayments.$.amountPaise": amountPaise,
+          "advancePayments.$.remark": newRemark,
+          updatedBy: req.user._id,
+        },
+        $push: {
+          editHistory: {
+            editedBy: req.user._id,
+            editedAt: new Date(),
+            reason: `Advance payment edited: ₹${(payment.amountPaise / 100).toFixed(2)} → ₹${(amountPaise / 100).toFixed(2)}. ${editReason}`,
+            before: {
+              ...attendanceSnapshot,
+              advancePayment: paymentBefore,
+            },
+            after: {
+              ...attendanceSnapshot,
+              advancePayment: paymentAfter,
+            },
+          },
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
+
+    if (!attendance) {
+      fail(
+        "Attendance was updated by another request. Refresh records and try again.",
+        409
+      );
+    }
+
+    const result = calculateStatus(attendance, date);
+
+    res.json({
+      success: true,
+      message: `${employee.name} — Advance payment updated successfully.`,
+      attendance,
+      ...result,
+      ...calculatePayment(employee, attendance, date, result),
+    });
+  })
+);
+
+// =====================================================
+// AUTOMATIC FACE ATTENDANCE
 // POST /api/attendance/auto-punch
 // =====================================================
 
@@ -986,15 +1623,16 @@ router.post(
   "/auto-punch",
 
   handle(async (req, res) => {
-    const { descriptor } =
-      req.body || {};
+    const {
+      descriptor,
+    } = req.body || {};
 
-    const employee =
+    const matchedEmployee =
       await findFaceMatch(
         descriptor
       );
 
-    if (!employee) {
+    if (!matchedEmployee) {
       fail(
         "Employee face not recognized.",
         404
@@ -1003,63 +1641,76 @@ router.post(
 
     const date = getToday();
 
-    const currentEmployee =
+    const employee =
       await getEmployee(
-        String(employee._id),
+        String(matchedEmployee._id),
 
         date
       );
 
-    if (!currentEmployee.faceRegistered) {
+    if (
+      !employee.faceRegistered ||
+      !employee.faceConsentAt
+    ) {
       fail(
-        "Employee face enrollment is no longer active.",
+        "Employee face enrollment is inactive.",
         403
       );
     }
 
     const existing =
       await Attendance.findOne({
-        employeeId: employee._id,
+        employeeId:
+          employee._id,
 
         date,
       });
 
-    // Absent or leave marked
+    // ABSENT / LEAVE
 
-    if (existing?.manualStatus) {
+    if (
+      existing?.manualStatus
+    ) {
       return res.json({
         success: true,
 
         recorded: false,
 
-        message: `${employee.name} is marked ${existing.manualStatus}.`,
+        message:
+          `${employee.name} is marked ${existing.manualStatus}.`,
       });
     }
 
-    // Punch in and punch out completed
+    // ALREADY COMPLETED ATTENDANCE
 
-    if (existing?.punchOut) {
+    if (
+      existing?.punchOut
+    ) {
       return res.json({
         success: true,
 
         recorded: false,
 
-        message: `${employee.name} — Today's attendance is already complete.`,
+        message:
+          `${employee.name} — Today's attendance is already complete.`,
       });
     }
 
-    // FIRST SCAN = PUNCH IN
+    // FIRST SCAN - PUNCH IN
 
-    if (!existing?.punchIn) {
-      const result = await createPunch(
-        employee,
+    if (
+      !existing?.punchIn
+    ) {
+      const result =
+        await createPunch(
+          employee,
 
-        "in",
+          "in",
 
-        "Face",
+          "Face",
 
-        req.user._id
-      );
+          req.user._id
+        );
 
       return res.json({
         success: true,
@@ -1068,13 +1719,14 @@ router.post(
 
         action: "in",
 
-        message: `${employee.name} — Punch In Successful!`,
+        message:
+          `${employee.name} — Punch In Successful!`,
 
         ...result,
       });
     }
 
-    // Prevent immediate duplicate punch out
+    // DUPLICATE SCAN PROTECTION
 
     const elapsedMinutes =
       (
@@ -1086,39 +1738,42 @@ router.post(
 
     if (
       elapsedMinutes <
-        PUNCH_COOLDOWN_MINUTES
+      PUNCH_COOLDOWN_MINUTES
     ) {
       return res.json({
         success: true,
 
         recorded: false,
 
-        message: `${employee.name} — Punch In already recorded. Please wait before Punch Out.`,
+        message:
+          `${employee.name} — Punch In already recorded.`,
       });
     }
 
-    // NEXT ELIGIBLE SCAN = PUNCH OUT
+    // SECOND ELIGIBLE SCAN - PUNCH OUT
 
-    const result = await createPunch(
-      employee,
+    const result =
+      await createPunch(
+        employee,
 
-      "out",
+        "out",
 
-      "Face",
+        "Face",
 
-      req.user._id,
+        req.user._id,
 
-      PUNCH_COOLDOWN_MINUTES
-    );
+        PUNCH_COOLDOWN_MINUTES
+      );
 
-    return res.json({
+    res.json({
       success: true,
 
       recorded: true,
 
       action: "out",
 
-      message: `${employee.name} — Punch Out Successful!`,
+      message:
+        `${employee.name} — Punch Out Successful!`,
 
       ...result,
     });
@@ -1126,8 +1781,7 @@ router.post(
 );
 
 // =====================================================
-// FACE PUNCH LEGACY API
-// POST /api/attendance/face-punch
+// LEGACY FACE PUNCH API
 // =====================================================
 
 router.post(
@@ -1143,46 +1797,54 @@ router.post(
     if (
       !["in", "out"].includes(action)
     ) {
-      fail("Invalid punch action.");
+      fail(
+        "Invalid punch action."
+      );
     }
 
-    const employee =
-      await findFaceMatch(descriptor);
+    const matchedEmployee =
+      await findFaceMatch(
+        descriptor
+      );
 
-    if (!employee) {
+    if (!matchedEmployee) {
       fail(
         "Employee face not recognized.",
         404
       );
     }
 
-    const currentEmployee =
+    const employee =
       await getEmployee(
-        String(employee._id),
+        String(matchedEmployee._id),
 
         getToday()
       );
 
-    if (!currentEmployee.faceRegistered) {
+    if (
+      !employee.faceRegistered ||
+      !employee.faceConsentAt
+    ) {
       fail(
         "Face enrollment is inactive.",
         403
       );
     }
 
-    const result = await createPunch(
-      employee,
+    const result =
+      await createPunch(
+        employee,
 
-      action,
+        action,
 
-      "Face",
+        "Face",
 
-      req.user._id,
+        req.user._id,
 
-      action === "out"
-        ? PUNCH_COOLDOWN_MINUTES
-        : 0
-    );
+        action === "out"
+          ? PUNCH_COOLDOWN_MINUTES
+          : 0
+      );
 
     res.json({
       success: true,
@@ -1198,7 +1860,7 @@ router.post(
 );
 
 // =====================================================
-// ADMIN MANUAL PUNCH FALLBACK
+// ADMIN MANUAL PUNCH API
 // =====================================================
 
 router.post(
@@ -1214,24 +1876,28 @@ router.post(
     if (
       !["in", "out"].includes(action)
     ) {
-      fail("Invalid punch action.");
+      fail(
+        "Invalid punch action."
+      );
     }
 
-    const employee = await getEmployee(
-      employeeId,
+    const employee =
+      await getEmployee(
+        employeeId,
 
-      getToday()
-    );
+        getToday()
+      );
 
-    const result = await createPunch(
-      employee,
+    const result =
+      await createPunch(
+        employee,
 
-      action,
+        action,
 
-      "Manual",
+        "Manual",
 
-      req.user._id
-    );
+        req.user._id
+      );
 
     res.json({
       success: true,
@@ -1247,8 +1913,7 @@ router.post(
 );
 
 // =====================================================
-// MARK ABSENT OR LEAVE
-// POST /api/attendance/mark-status
+// MARK ABSENT / LEAVE
 // =====================================================
 
 router.post(
@@ -1267,21 +1932,26 @@ router.post(
 
     validateDate(date);
 
-    const employee = await getEmployee(
-      employeeId,
+    const employee =
+      await getEmployee(
+        employeeId,
 
-      date
-    );
+        date
+      );
 
     if (
-      !["Absent", "Leave"].includes(
-        status
-      )
+      ![
+        "Absent",
+        "Leave",
+      ].includes(status)
     ) {
-      fail("Invalid attendance status.");
+      fail(
+        "Invalid attendance status."
+      );
     }
 
-    const reason = cleanText(remark);
+    const reason =
+      cleanText(remark);
 
     if (
       status === "Leave" &&
@@ -1292,59 +1962,128 @@ router.post(
       );
     }
 
-    const attendance =
-      await Attendance.findOneAndUpdate(
-        {
-          employeeId: employee._id,
+    const existing =
+      await Attendance.findOne({
+        employeeId,
+
+        date,
+      });
+
+    if (
+      existing?.punchIn ||
+      existing?.punchOut
+    ) {
+      fail(
+        "Attendance already recorded. Use the Edit option.",
+        409
+      );
+    }
+
+    let attendance;
+
+    if (existing) {
+      attendance =
+        await Attendance.findOneAndUpdate(
+          {
+            _id: existing._id,
+
+            updatedAt: existing.updatedAt,
+
+            punchIn: null,
+
+            punchOut: null,
+          },
+          {
+            $set: {
+              manualStatus: status,
+
+              remark: reason,
+
+              updatedBy: req.user._id,
+            },
+
+            $push: {
+              editHistory: {
+                editedBy: req.user._id,
+
+                editedAt: new Date(),
+
+                reason:
+                  reason || "Status updated",
+
+                before: {
+                  manualStatus:
+                    existing.manualStatus,
+
+                  remark: existing.remark,
+                },
+
+                after: {
+                  manualStatus: status,
+
+                  remark: reason,
+                },
+              },
+            },
+          },
+          {
+            new: true,
+
+            runValidators: true,
+          }
+        );
+
+      if (!attendance) {
+        fail(
+          "Attendance changed. Refresh and try again.",
+          409
+        );
+      }
+    } else {
+      attendance =
+        await Attendance.create({
+          employeeId,
 
           date,
 
-          punchIn: null,
+          manualStatus: status,
 
-          punchOut: null,
-        },
-        {
-          $set: {
-            manualStatus: status,
+          remark: reason,
 
-            remark: reason,
+          markedBy: req.user._id,
 
-            updatedBy: req.user._id,
-          },
+          updatedBy: req.user._id,
+        });
+    }
 
-          $setOnInsert: {
-            markedBy: req.user._id,
-          },
-        },
-        {
-          new: true,
-
-          upsert: true,
-
-          runValidators: true,
-
-          setDefaultsOnInsert: true,
-        }
+    const result =
+      calculateStatus(
+        attendance,
+        date
       );
 
     res.json({
       success: true,
 
-      message: `${employee.name} marked as ${status}.`,
+      message:
+        `${employee.name} marked as ${status}.`,
 
       attendance,
 
-      ...calculateStatus(
-        attendance,
+      ...result,
 
-        date
+      ...calculatePayment(
+        employee,
+        attendance,
+        date,
+        result
       ),
     });
   })
 );
 
 // =====================================================
-// CLEAR ABSENT / LEAVE STATUS
+// CLEAR ABSENT / LEAVE
 // =====================================================
 
 router.post(
@@ -1376,7 +2115,10 @@ router.post(
         punchOut: null,
 
         manualStatus: {
-          $in: ["Absent", "Leave"],
+          $in: [
+            "Absent",
+            "Leave",
+          ],
         },
       });
 
@@ -1387,12 +2129,15 @@ router.post(
       );
     }
 
+    // Keep advance payments and previous history
+
     const updated =
       await Attendance.findOneAndUpdate(
         {
           _id: existing._id,
 
-          updatedAt: existing.updatedAt,
+          updatedAt:
+            existing.updatedAt,
 
           punchIn: null,
 
@@ -1404,16 +2149,20 @@ router.post(
 
             remark: "",
 
-            updatedBy: req.user._id,
+            updatedBy:
+              req.user._id,
           },
 
           $push: {
             editHistory: {
-              editedBy: req.user._id,
+              editedBy:
+                req.user._id,
 
-              editedAt: new Date(),
+              editedAt:
+                new Date(),
 
-              reason: "Manual status cleared.",
+              reason:
+                "Manual status cleared.",
 
               before: {
                 manualStatus:
@@ -1455,7 +2204,7 @@ router.post(
 );
 
 // =====================================================
-// DATE AND TIME PARSER FOR EDIT
+// PARSE ATTENDANCE TIME
 // =====================================================
 
 const parseAttendanceTime = (
@@ -1482,14 +2231,17 @@ const parseAttendanceTime = (
     );
   }
 
-  const value = new Date(
-    `${date}T${time}:00+05:30`
-  );
+  const value =
+    new Date(
+      `${date}T${time}:00+05:30`
+    );
 
   if (
     Number.isNaN(value.getTime())
   ) {
-    fail("Invalid attendance time.");
+    fail(
+      "Invalid attendance time."
+    );
   }
 
   return value;
@@ -1510,19 +2262,20 @@ router.put(
       date,
     } = req.params;
 
-    const body = req.body || {};
+    const body =
+      req.body || {};
 
     validateDate(date);
 
-    const employee = await getEmployee(
-      employeeId,
+    const employee =
+      await getEmployee(
+        employeeId,
 
-      date
-    );
+        date
+      );
 
-    const remark = cleanText(
-      body.remark
-    );
+    const remark =
+      cleanText(body.remark);
 
     if (!remark) {
       fail(
@@ -1542,25 +2295,68 @@ router.put(
         "Leave",
       ].includes(manualStatus)
     ) {
-      fail("Invalid manual status.");
+      fail(
+        "Invalid attendance status."
+      );
     }
+
+    const existing =
+      await Attendance.findOne({
+        employeeId,
+
+        date,
+      });
 
     let punchIn = null;
 
     let punchOut = null;
 
     if (!manualStatus) {
-      punchIn = parseAttendanceTime(
-        date,
+      punchIn =
+        parseAttendanceTime(
+          date,
 
-        body.punchIn
-      );
+          body.punchIn
+        );
 
-      punchOut = parseAttendanceTime(
-        date,
+      punchOut =
+        parseAttendanceTime(
+          date,
 
-        body.punchOut
-      );
+          body.punchOut
+        );
+
+      // Preserve original seconds when minute is unchanged
+
+      const sameMinute = (first, second) =>
+        first != null &&
+        second != null &&
+        Math.floor(
+          new Date(first).getTime() / 60000
+        ) ===
+        Math.floor(
+          new Date(second).getTime() / 60000
+        );
+
+      if (
+        sameMinute(
+          existing?.punchIn,
+          punchIn
+        )
+      ) {
+        punchIn =
+          existing.punchIn;
+      }
+
+      if (
+        sameMinute(
+          existing?.punchOut,
+          punchOut
+        )
+      ) {
+        punchOut =
+          existing.punchOut;
+      }
     }
 
     if (
@@ -1582,40 +2378,37 @@ router.put(
       );
     }
 
-    const now = new Date();
+    const now =
+      new Date();
 
     if (
-      (punchIn && punchIn > now) ||
-      (punchOut && punchOut > now)
+      (
+        punchIn &&
+        punchIn > now
+      ) ||
+      (
+        punchOut &&
+        punchOut > now
+      )
     ) {
       fail(
         "Future punch timing is not allowed."
       );
     }
 
-    const existing =
-      await Attendance.findOne({
-        employeeId,
-
-        date,
-      });
-
-    const sameTime = (first, second) =>
-      first != null &&
-      second != null &&
-      new Date(first).getTime() ===
-        new Date(second).getTime();
-
     const before = existing
       ? {
-          punchIn: existing.punchIn,
+          punchIn:
+            existing.punchIn,
 
-          punchOut: existing.punchOut,
+          punchOut:
+            existing.punchOut,
 
           manualStatus:
             existing.manualStatus,
 
-          remark: existing.remark,
+          remark:
+            existing.remark,
 
           punchInMethod:
             existing.punchInMethod,
@@ -1624,6 +2417,12 @@ router.put(
             existing.punchOutMethod,
         }
       : null;
+
+    const sameTime = (first, second) =>
+      first != null &&
+      second != null &&
+      new Date(first).getTime() ===
+        new Date(second).getTime();
 
     const after = {
       punchIn,
@@ -1637,7 +2436,6 @@ router.put(
       punchInMethod: punchIn
         ? sameTime(
             existing?.punchIn,
-
             punchIn
           )
           ? existing.punchInMethod ||
@@ -1648,7 +2446,6 @@ router.put(
       punchOutMethod: punchOut
         ? sameTime(
             existing?.punchOut,
-
             punchOut
           )
           ? existing.punchOutMethod ||
@@ -1658,11 +2455,14 @@ router.put(
     };
 
     const history = {
-      editedBy: req.user._id,
+      editedBy:
+        req.user._id,
 
-      editedAt: now,
+      editedAt:
+        now,
 
-      reason: remark,
+      reason:
+        remark,
 
       before,
 
@@ -1677,17 +2477,20 @@ router.put(
           {
             _id: existing._id,
 
-            updatedAt: existing.updatedAt,
+            updatedAt:
+              existing.updatedAt,
           },
           {
             $set: {
               ...after,
 
-              updatedBy: req.user._id,
+              updatedBy:
+                req.user._id,
             },
 
             $push: {
-              editHistory: history,
+              editHistory:
+                history,
             },
           },
           {
@@ -1712,9 +2515,11 @@ router.put(
 
           ...after,
 
-          markedBy: req.user._id,
+          markedBy:
+            req.user._id,
 
-          updatedBy: req.user._id,
+          updatedBy:
+            req.user._id,
 
           editHistory: [
             history,
@@ -1722,24 +2527,38 @@ router.put(
         });
     }
 
-    res.json({
-      success: true,
-
-      message: `${employee.name}'s attendance updated successfully.`,
-
-      attendance,
-
-      ...calculateStatus(
+    const result =
+      calculateStatus(
         attendance,
 
         date
+      );
+
+    res.json({
+      success: true,
+
+      message:
+        `${employee.name}'s attendance updated successfully.`,
+
+      attendance,
+
+      ...result,
+
+      ...calculatePayment(
+        employee,
+
+        attendance,
+
+        date,
+
+        result
       ),
     });
   })
 );
 
 // =====================================================
-// GET DAILY ATTENDANCE
+// GET DAILY ATTENDANCE AND PAYMENT REPORT
 // GET /api/attendance/records?date=YYYY-MM-DD
 // =====================================================
 
@@ -1748,7 +2567,8 @@ router.get(
 
   handle(async (req, res) => {
     const date =
-      req.query.date || getToday();
+      req.query.date ||
+      getToday();
 
     validateDate(date);
 
@@ -1760,6 +2580,7 @@ router.get(
           $lte: date,
         },
       })
+        .select("-faceTemplate")
         .sort({
           employeeCode: 1,
         })
@@ -1770,30 +2591,56 @@ router.get(
         date,
       }).lean();
 
-    const attendanceMap = new Map(
-      attendanceRecords.map(
-        (record) => [
-          String(record.employeeId),
+    const attendanceMap =
+      new Map(
+        attendanceRecords.map(
+          (record) => [
+            String(
+              record.employeeId
+            ),
 
-          record,
-        ]
-      )
-    );
+            record,
+          ]
+        )
+      );
 
-    const records = employees.map(
-      (employee) => {
+    const records =
+      employees.map((employee) => {
         const attendance =
           attendanceMap.get(
             String(employee._id)
           );
 
+        const result =
+          calculateStatus(
+            attendance,
+
+            date
+          );
+
+        const payment =
+          calculatePayment(
+            employee,
+
+            attendance,
+
+            date,
+
+            result
+          );
+
         return {
-          employeeId: employee._id,
+          employeeId:
+            employee._id,
 
           employeeCode:
             employee.employeeCode,
 
-          name: employee.name,
+          name:
+            employee.name,
+
+          mobile:
+            employee.mobile,
 
           department:
             employee.department,
@@ -1827,19 +2674,70 @@ router.get(
             attendance?.remark ||
             "",
 
-          ...calculateStatus(
-            attendance,
+          ...result,
 
-            date
-          ),
+          ...payment,
         };
-      }
-    );
+      });
+
+    // DAILY TOTALS
+
+    const totals =
+      records.reduce(
+        (total, record) => {
+          total.totalEmployees++;
+
+          total.workingMinutes +=
+            record.workingMinutes;
+
+          total.earnedPaise +=
+            record.earnedPaise;
+
+          total.advancePaise +=
+            record.advancePaise;
+
+          total.balancePaise +=
+            record.balancePaise;
+
+          return total;
+        },
+        {
+          totalEmployees: 0,
+
+          workingMinutes: 0,
+
+          earnedPaise: 0,
+
+          advancePaise: 0,
+
+          balancePaise: 0,
+        }
+      );
+
+    totals.totalEarned =
+      totals.earnedPaise / 100;
+
+    totals.totalAdvance =
+      totals.advancePaise / 100;
+
+    totals.totalBalance =
+      totals.balancePaise / 100;
 
     res.json({
       success: true,
 
       date,
+
+      shift: {
+        start: "10:00 AM",
+
+        end: "06:00 PM",
+
+        totalMinutes:
+          FULL_DAY_MINUTES,
+      },
+
+      totals,
 
       records,
     });
@@ -1860,9 +2758,9 @@ router.get(
       date,
     } = req.params;
 
-    validateDate(date);
-
     validateId(employeeId);
+
+    validateDate(date);
 
     const record =
       await Attendance.findOne({
@@ -1882,21 +2780,23 @@ router.get(
       success: true,
 
       history:
-        record?.editHistory || [],
+        record?.editHistory ||
+        [],
     });
   })
 );
 
 // =====================================================
-// MONTHLY ATTENDANCE REPORT
-// GET /api/attendance/monthly-report?month=YYYY-MM
+// MONTHLY ATTENDANCE AND PAYMENT REPORT
+// GET /api/attendance/monthly-report
 // =====================================================
 
 router.get(
   "/monthly-report",
 
   handle(async (req, res) => {
-    const today = getToday();
+    const today =
+      getToday();
 
     const month =
       req.query.month ||
@@ -1914,22 +2814,29 @@ router.get(
     }
 
     if (
-      month > today.slice(0, 7)
+      month >
+      today.slice(0, 7)
     ) {
       fail(
         "Future monthly report is not allowed."
       );
     }
 
-    const startDate = `${month}-01`;
+    const startDate =
+      `${month}-01`;
 
-    if (!isValidDate(startDate)) {
-      fail("Invalid report month.");
+    if (
+      !isValidDate(startDate)
+    ) {
+      fail(
+        "Invalid report month."
+      );
     }
 
-    const monthEnd = new Date(
-      `${startDate}T00:00:00.000Z`
-    );
+    const monthEnd =
+      new Date(
+        `${startDate}T00:00:00.000Z`
+      );
 
     monthEnd.setUTCMonth(
       monthEnd.getUTCMonth() + 1
@@ -1937,16 +2844,17 @@ router.get(
 
     monthEnd.setUTCDate(0);
 
-    const lastDate = monthEnd
-      .toISOString()
-      .slice(0, 10);
+    const lastDate =
+      monthEnd
+        .toISOString()
+        .slice(0, 10);
 
     const endDate =
       lastDate > today
         ? today
         : lastDate;
 
-    // Active employees in the selected period
+    // GET EMPLOYEES
 
     const employees =
       await Employee.find({
@@ -1956,10 +2864,13 @@ router.get(
           $lte: endDate,
         },
       })
+        .select("-faceTemplate")
         .sort({
           employeeCode: 1,
         })
         .lean();
+
+    // GET MONTHLY ATTENDANCE
 
     const attendanceRecords =
       await Attendance.find({
@@ -1970,29 +2881,33 @@ router.get(
         },
       }).lean();
 
-    const attendanceMap = new Map(
-      attendanceRecords.map(
-        (record) => [
-          `${record.employeeId}_${record.date}`,
+    const attendanceMap =
+      new Map(
+        attendanceRecords.map(
+          (record) => [
+            `${record.employeeId}_${record.date}`,
 
-          record,
-        ]
-      )
-    );
+            record,
+          ]
+        )
+      );
 
-    // Generate employee-wise monthly report
+    // GENERATE EMPLOYEE REPORTS
 
-    const reports = employees.map(
-      (employee) => {
+    const reports =
+      employees.map((employee) => {
         const report = {
-          employeeId: employee._id,
+          employeeId:
+            employee._id,
 
           employeeCode:
             employee.employeeCode,
 
-          name: employee.name,
+          name:
+            employee.name,
 
-          mobile: employee.mobile,
+          mobile:
+            employee.mobile,
 
           department:
             employee.department,
@@ -2018,13 +2933,24 @@ router.get(
 
           workingMinutes: 0,
 
+          earnedPaise: 0,
+
+          advancePaise: 0,
+
+          balancePaise: 0,
+
+          paymentReviewDays: 0,
+
           days: [],
         };
 
         const employeeStart =
-          employee.joiningDate > startDate
+          employee.joiningDate >
+          startDate
             ? employee.joiningDate
             : startDate;
+
+        // DATE WISE CALCULATION
 
         for (
           let date = employeeStart;
@@ -2045,13 +2971,41 @@ router.get(
               date
             );
 
-          report.totalDays += 1;
+          const payment =
+            calculatePayment(
+              employee,
+
+              attendance,
+
+              date,
+
+              result
+            );
+
+          report.totalDays++;
 
           report.workingMinutes +=
             result.workingMinutes;
 
           report.totalAttendanceDays +=
             result.attendanceDays;
+
+          report.earnedPaise +=
+            payment.earnedPaise;
+
+          report.advancePaise +=
+            payment.advancePaise;
+
+          report.balancePaise +=
+            payment.balancePaise;
+
+          if (
+            payment.paymentPending
+          ) {
+            report.paymentReviewDays++;
+          }
+
+          // ATTENDANCE COUNTS
 
           switch (result.status) {
             case "Present":
@@ -2071,6 +3025,7 @@ router.get(
               break;
 
             case "Short Hours":
+
             case "Missing Punch Out":
               report.review++;
               break;
@@ -2079,6 +3034,8 @@ router.get(
               report.pending++;
               break;
           }
+
+          // DAILY REPORT DETAILS
 
           report.days.push({
             date,
@@ -2100,82 +3057,145 @@ router.get(
               "",
 
             ...result,
+
+            ...payment,
           });
         }
 
-        report.totalWorkingHours = Number(
-          (
-            report.workingMinutes / 60
-          ).toFixed(2)
-        );
+        // MONTHLY WORKING HOURS
+
+        report.totalWorkingHours =
+          Number(
+            (
+              report.workingMinutes /
+              60
+            ).toFixed(2)
+          );
+
+        // MONTHLY PAYMENT TOTALS
+
+        report.totalEarned =
+          report.earnedPaise / 100;
+
+        report.totalAdvance =
+          report.advancePaise / 100;
+
+        report.totalBalance =
+          report.balancePaise / 100;
+
+        const dailyWagePaise =
+          getDailyWage(
+            employee,
+            endDate
+          );
+
+        report.dailyWage =
+          dailyWagePaise === null
+            ? null
+            : dailyWagePaise / 100;
 
         return report;
-      }
-    );
+      });
 
-    // All employee monthly totals
+    // =================================================
+    // ALL EMPLOYEES TOTAL
+    // =================================================
 
-    const totals = reports.reduce(
-      (result, report) => {
-        result.totalEmployees++;
+    const totals =
+      reports.reduce(
+        (result, report) => {
+          result.totalEmployees++;
 
-        result.totalDays +=
-          report.totalDays;
+          result.totalDays +=
+            report.totalDays;
 
-        result.present +=
-          report.present;
+          result.present +=
+            report.present;
 
-        result.halfDay +=
-          report.halfDay;
+          result.halfDay +=
+            report.halfDay;
 
-        result.absent +=
-          report.absent;
+          result.absent +=
+            report.absent;
 
-        result.leave +=
-          report.leave;
+          result.leave +=
+            report.leave;
 
-        result.review +=
-          report.review;
+          result.review +=
+            report.review;
 
-        result.pending +=
-          report.pending;
+          result.pending +=
+            report.pending;
 
-        result.totalAttendanceDays +=
-          report.totalAttendanceDays;
+          result.totalAttendanceDays +=
+            report.totalAttendanceDays;
 
-        result.workingMinutes +=
-          report.workingMinutes;
+          result.workingMinutes +=
+            report.workingMinutes;
 
-        return result;
-      },
-      {
-        totalEmployees: 0,
+          result.earnedPaise +=
+            report.earnedPaise;
 
-        totalDays: 0,
+          result.advancePaise +=
+            report.advancePaise;
 
-        present: 0,
+          result.balancePaise +=
+            report.balancePaise;
 
-        halfDay: 0,
+          result.paymentReviewDays +=
+            report.paymentReviewDays;
 
-        absent: 0,
+          return result;
+        },
+        {
+          totalEmployees: 0,
 
-        leave: 0,
+          totalDays: 0,
 
-        review: 0,
+          present: 0,
 
-        pending: 0,
+          halfDay: 0,
 
-        totalAttendanceDays: 0,
+          absent: 0,
 
-        workingMinutes: 0,
-      }
-    );
+          leave: 0,
 
-    totals.totalWorkingHours = Number(
-      (
-        totals.workingMinutes / 60
-      ).toFixed(2)
-    );
+          review: 0,
+
+          pending: 0,
+
+          totalAttendanceDays: 0,
+
+          workingMinutes: 0,
+
+          earnedPaise: 0,
+
+          advancePaise: 0,
+
+          balancePaise: 0,
+
+          paymentReviewDays: 0,
+        }
+      );
+
+    totals.totalWorkingHours =
+      Number(
+        (
+          totals.workingMinutes /
+          60
+        ).toFixed(2)
+      );
+
+    totals.totalEarned =
+      totals.earnedPaise / 100;
+
+    totals.totalAdvance =
+      totals.advancePaise / 100;
+
+    totals.totalBalance =
+      totals.balancePaise / 100;
+
+    // FINAL MONTHLY RESPONSE
 
     res.json({
       success: true,
@@ -2187,7 +3207,7 @@ router.get(
       endDate,
 
       shift: {
-        start: "08:00 AM",
+        start: "10:00 AM",
 
         end: "06:00 PM",
 

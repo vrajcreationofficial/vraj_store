@@ -4,6 +4,9 @@ const dotenv = require("dotenv");
 const path = require("path");
 const compression = require("compression");
 const rateLimit = require("express-rate-limit");
+const attendanceRoutes = require(
+  "./routes/attendanceRoutes"
+);
 
 dotenv.config();
 
@@ -284,7 +287,10 @@ app.use(
   "/api/bills",
   billRoutes
 );
-
+app.use(
+  "/api/attendance",
+  attendanceRoutes
+); 
 app.use(
   "/api/orders",
   orderRoutes

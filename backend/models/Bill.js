@@ -3,21 +3,23 @@ const mongoose = require("mongoose");
 // =====================================================
 // BILL SCHEMA
 // =====================================================
+
 const billSchema = new mongoose.Schema(
   {
-    // =====================================================
+    // =================================================
     // BILL NUMBER
-    // =====================================================
+    // =================================================
+
     billNumber: {
       type: String,
       required: true,
-      unique: true,
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // INVOICE TYPE
-    // =====================================================
+    // =================================================
+
     invoiceType: {
       type: String,
       enum: [
@@ -26,12 +28,14 @@ const billSchema = new mongoose.Schema(
         "Without GST",
       ],
       default: "GST Invoice",
+      required: true,
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // CUSTOMER INFORMATION
-    // =====================================================
+    // =================================================
+
     customerName: {
       type: String,
       default: "",
@@ -62,9 +66,10 @@ const billSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // CUSTOMER COMPLETE OBJECT
-    // =====================================================
+    // =================================================
+
     customer: {
       name: {
         type: String,
@@ -127,9 +132,10 @@ const billSchema = new mongoose.Schema(
       },
     },
 
-    // =====================================================
-    // CUSTOMER ADDRESS - COMPATIBILITY FIELDS
-    // =====================================================
+    // =================================================
+    // CUSTOMER ADDRESS
+    // =================================================
+
     customerAddress: {
       type: String,
       default: "",
@@ -160,9 +166,10 @@ const billSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // CUSTOMER LOCATION
-    // =====================================================
+    // =================================================
+
     customerCity: {
       type: String,
       default: "",
@@ -211,9 +218,10 @@ const billSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // PLACE OF SUPPLY
-    // =====================================================
+    // =================================================
+
     placeOfSupply: {
       type: String,
       default: "",
@@ -232,50 +240,48 @@ const billSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // BUSINESS GST
-    // =====================================================
+    // =================================================
+
     businessGst: {
       type: String,
       default: "08AATPQ4257E1ZB",
       trim: true,
     },
 
-    // =====================================================
+    // =================================================
     // BILL ITEMS
-    // =====================================================
+    // =================================================
+
     items: [
       {
-        // =================================================
         // PRODUCT ID
-        // =================================================
+
         productId: {
           type: String,
           default: "",
           trim: true,
         },
 
-        // =================================================
         // PRODUCT NAME
-        // =================================================
+
         productName: {
           type: String,
           required: true,
           trim: true,
         },
 
-        // =================================================
         // HSN CODE
-        // =================================================
+
         hsnCode: {
           type: String,
           default: "7326",
           trim: true,
         },
 
-        // =================================================
         // QUANTITY
-        // =================================================
+
         quantity: {
           type: Number,
           required: true,
@@ -283,9 +289,8 @@ const billSchema = new mongoose.Schema(
           default: 1,
         },
 
-        // =================================================
-        // PRICE / RATE
-        // =================================================
+        // PRODUCT PRICE
+
         price: {
           type: Number,
           required: true,
@@ -293,36 +298,32 @@ const billSchema = new mongoose.Schema(
           default: 0,
         },
 
-        // =================================================
         // GST RATE
-        // =================================================
+
         gstRate: {
           type: Number,
           min: 0,
           default: 18,
         },
 
-        // =================================================
-        // TOTAL AMOUNT BEFORE TAX
-        // =================================================
+        // TAXABLE AMOUNT
+
         taxableAmount: {
           type: Number,
           min: 0,
           default: 0,
         },
 
-        // =================================================
-        // TAX AMOUNT
-        // =================================================
+        // GST AMOUNT
+
         taxAmount: {
           type: Number,
           min: 0,
           default: 0,
         },
 
-        // =================================================
-        // TOTAL AMOUNT AFTER TAX
-        // =================================================
+        // TOTAL AMOUNT
+
         totalAmount: {
           type: Number,
           min: 0,
@@ -331,11 +332,10 @@ const billSchema = new mongoose.Schema(
       },
     ],
 
-    // =====================================================
+    // =================================================
     // BILL TOTALS
-    // =====================================================
+    // =================================================
 
-    // Total Amount Before Tax
     subTotal: {
       type: Number,
       required: true,
@@ -343,7 +343,6 @@ const billSchema = new mongoose.Schema(
       default: 0,
     },
 
-    // Total GST
     totalTax: {
       type: Number,
       required: true,
@@ -351,7 +350,6 @@ const billSchema = new mongoose.Schema(
       default: 0,
     },
 
-    // Total Amount After Tax
     grandTotal: {
       type: Number,
       required: true,
@@ -359,39 +357,35 @@ const billSchema = new mongoose.Schema(
       default: 0,
     },
 
-    // =====================================================
-    // SUMMARY
-    // =====================================================
+    // =================================================
+    // BILL SUMMARY
+    // =================================================
+
     summary: {
-      // Total before tax
       subTotal: {
         type: Number,
         min: 0,
         default: 0,
       },
 
-      // Total tax
       totalTax: {
         type: Number,
         min: 0,
         default: 0,
       },
 
-      // Total after tax
       grandTotal: {
         type: Number,
         min: 0,
         default: 0,
       },
 
-      // Total Amount Before Tax
       totalAmountBeforeTax: {
         type: Number,
         min: 0,
         default: 0,
       },
 
-      // Total Amount After Tax
       totalAmountAfterTax: {
         type: Number,
         min: 0,
@@ -399,9 +393,10 @@ const billSchema = new mongoose.Schema(
       },
     },
 
-    // =====================================================
+    // =================================================
     // PAYMENT STATUS
-    // =====================================================
+    // =================================================
+
     paymentStatus: {
       type: String,
       enum: [
@@ -413,9 +408,10 @@ const billSchema = new mongoose.Schema(
       default: "Pending",
     },
 
-    // =====================================================
+    // =================================================
     // CREATED BY
-    // =====================================================
+    // =================================================
+
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -429,6 +425,29 @@ const billSchema = new mongoose.Schema(
 );
 
 // =====================================================
+// SEPARATE UNIQUE INVOICE NUMBER BY INVOICE TYPE
+// =====================================================
+
+// GST Invoice     : VRAJ-2026-001
+// Non-GST Invoice : VRAJ-2026-001
+// Without GST     : VRAJ-2026-001
+
+billSchema.index(
+  {
+    invoiceType: 1,
+    billNumber: 1,
+  },
+  {
+    unique: true,
+    name: "invoiceType_1_billNumber_1",
+  }
+);
+
+// =====================================================
 // EXPORT MODEL
 // =====================================================
-module.exports = mongoose.model("Bill", billSchema);
+
+module.exports = mongoose.model(
+  "Bill",
+  billSchema
+);

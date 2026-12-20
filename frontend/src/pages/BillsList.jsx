@@ -2592,17 +2592,13 @@ const BillsList = () => {
 
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
 
-            <button
-              type="button"
-              onClick={() =>
-                navigate(
-                  "/generate-bill"
-                )
-              }
-              className="w-full rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-gray-800 sm:w-auto"
-            >
-              + Generate New Bill
-            </button>
+           <button
+  type="button"
+  onClick={() => navigate("/create-bill")}
+  className="w-full rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-gray-800 sm:w-auto"
+>
+  + Generate New Bill
+</button>
 
           </div>
         </div>

@@ -1,6 +1,7 @@
 const express = require("express");
 
 const {
+  getNextBillNumber,
   generateBill,
   getAllBills,
   getBillById,
@@ -12,35 +13,60 @@ const protect = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// CREATE
+// =====================================================
+// GET NEXT BILL NUMBER BY INVOICE TYPE
+// =====================================================
+
+router.get(
+  "/next-number",
+  protect,
+  getNextBillNumber
+);
+
+// =====================================================
+// GENERATE NEW BILL
+// =====================================================
+
 router.post(
   "/generate",
   protect,
   generateBill
 );
 
-// GET ALL
+// =====================================================
+// GET ALL BILLS
+// =====================================================
+
 router.get(
   "/",
   protect,
   getAllBills
 );
 
-// GET SINGLE
+// =====================================================
+// GET SINGLE BILL
+// =====================================================
+
 router.get(
   "/:id",
   protect,
   getBillById
 );
 
-// UPDATE
+// =====================================================
+// UPDATE BILL
+// =====================================================
+
 router.put(
   "/:id",
   protect,
   updateBill
 );
 
-// DELETE
+// =====================================================
+// DELETE BILL
+// =====================================================
+
 router.delete(
   "/:id",
   protect,

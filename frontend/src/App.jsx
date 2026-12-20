@@ -29,10 +29,7 @@ import AdminApprovals from "./pages/AdminApprovals";
 import CreateBill from "./pages/CreateBill";
 import BillsList from "./pages/BillsList";
 import EditBill from "./pages/EditBill";
-
-// Daily Wages
-import DailyWagesForm from "./pages/DailyWagesForm";
-import DailyWagesList from "./pages/DailyWagesList";
+import Attendance from "./pages/Attendance";
 
 /* =========================================================
    LOADING SCREEN
@@ -253,29 +250,19 @@ const AppRoutes = () => {
           </AdminPage>
         }
       />
+{/* =====================================================
+    EMPLOYEE ATTENDANCE
+===================================================== */}
 
-      {/* =====================================================
-          DAILY WAGES
-      ===================================================== */}
-
-      <Route
-        path="/daily-wages"
-        element={
-          <AdminPage>
-            <DailyWagesForm />
-          </AdminPage>
-        }
-      />
-
-      <Route
-        path="/daily-wages/list"
-        element={
-          <AdminPage>
-            <DailyWagesList />
-          </AdminPage>
-        }
-      />
-
+<Route
+  path="/attendance"
+  element={
+    <AdminPage>
+      <Attendance />
+    </AdminPage>
+  }
+/> 
+   
       {/* =====================================================
           ADMIN APPROVALS
       ===================================================== */}

@@ -73,21 +73,16 @@ const AdminLayout = ({ children }) => {
       path: "/other-expenses",
       icon: "💸",
     },
-
-    // ===================================================
-    // DAILY WAGES
-    // ===================================================
-    {
-      name: "Daily Wages",
-      path: "/daily-wages",
-      icon: "👷",
-    },
-    {
-      name: "Wages Records",
-      path: "/daily-wages/list",
-      icon: "📋",
-    },
-
+...(user?.role === "admin"
+  ? [
+      {
+        name: "Employee Attendance",
+        path: "/attendance",
+        icon: "👤",
+      },
+    ]
+  : []),
+    
     {
       name: "User Approvals",
       path: "/admin/approvals",

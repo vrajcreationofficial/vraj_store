@@ -1,11 +1,30 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
 import { useNavigate } from "react-router-dom";
+
 import api from "../services/api";
+
 import logoImg from "../assets/logo.jpeg";
 
 // =====================================================
-// INDIAN STATE CODE MAP
+// INVOICE TYPES
 // =====================================================
+
+const INVOICE_TYPES = [
+  "GST Invoice",
+  "Non-GST Invoice",
+  "Without GST",
+];
+
+// =====================================================
+// STATE CODES
+// =====================================================
+
 const STATE_CODES = {
   "01": "Jammu and Kashmir",
   "02": "Himachal Pradesh",
@@ -48,29 +67,35 @@ const STATE_CODES = {
 };
 
 // =====================================================
-// REVERSE STATE CODE
+// GET STATE CODE
 // =====================================================
-const getStateCodeByName = (stateName) => {
-  if (!stateName) return "";
 
-  const normalized = String(stateName)
+const getStateCodeByName = (name) => {
+  const state = String(name || "")
     .trim()
     .toLowerCase();
 
-  const found = Object.entries(STATE_CODES).find(
-    ([, name]) => name.toLowerCase() === normalized
+  const result = Object.entries(
+    STATE_CODES
+  ).find(
+    ([, value]) =>
+      value.toLowerCase() === state
   );
 
-  return found ? found[0] : "";
+  return result ? result[0] : "";
 };
 
 // =====================================================
 // NUMBER TO WORDS
 // =====================================================
-const convertNumberToWords = (amount) => {
-  const numAmount = Number(amount);
 
-  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+const convertNumberToWords = (amount) => {
+  const number = Number(amount);
+
+  if (
+    !Number.isFinite(number) ||
+    number <= 0
+  ) {
     return "Rupees Zero Only";
   }
 
@@ -110,126 +135,136 @@ const convertNumberToWords = (amount) => {
     "Ninety",
   ];
 
-  const twoDigitWords = (num) => {
-    if (num === 0) return "";
+  const toWords = (n) => {
+    if (n === 0) return "";
 
-    if (num < 20) {
-      return ones[num];
+    if (n < 20) {
+      return ones[n];
     }
 
-    return `${tens[Math.floor(num / 10)]}${
-      num % 10 ? ` ${ones[num % 10]}` : ""
-    }`;
-  };
-
-  const integerToWords = (num) => {
-    if (num === 0) return "";
-
-    let result = "";
-
-    const crore = Math.floor(num / 10000000);
-    num %= 10000000;
-
-    const lakh = Math.floor(num / 100000);
-    num %= 100000;
-
-    const thousand = Math.floor(num / 1000);
-    num %= 1000;
-
-    const hundred = Math.floor(num / 100);
-    const remainder = num % 100;
-
-    if (crore) {
-      result += `${twoDigitWords(crore)} Crore `;
+    if (n < 100) {
+      return (
+        tens[Math.floor(n / 10)] +
+        (
+          n % 10
+            ? ` ${ones[n % 10]}`
+            : ""
+        )
+      );
     }
 
-    if (lakh) {
-      result += `${twoDigitWords(lakh)} Lakh `;
+    if (n < 1000) {
+      return (
+        `${ones[Math.floor(n / 100)]} Hundred` +
+        (
+          n % 100
+            ? ` and ${toWords(n % 100)}`
+            : ""
+        )
+      );
     }
 
-    if (thousand) {
-      result += `${twoDigitWords(thousand)} Thousand `;
-    }
+    const units = [
+      [10000000, "Crore"],
+      [100000, "Lakh"],
+      [1000, "Thousand"],
+    ];
 
-    if (hundred) {
-      result += `${ones[hundred]} Hundred `;
-    }
-
-    if (remainder) {
-      if (result.trim()) {
-        result += "and ";
+    for (const [value, label] of units) {
+      if (n >= value) {
+        return (
+          `${toWords(Math.floor(n / value))} ${label}` +
+          (
+            n % value
+              ? ` ${toWords(n % value)}`
+              : ""
+          )
+        );
       }
-
-      result += twoDigitWords(remainder);
     }
 
-    return result.trim();
+    return "";
   };
 
-  const fixed = numAmount.toFixed(2);
-  const [wholePart, decimalPart] = fixed.split(".");
+  const [rupees, paise] = number
+    .toFixed(2)
+    .split(".")
+    .map(Number);
 
-  const whole = Number(wholePart);
-  const paise = Number(decimalPart);
-
-  let result = `Rupees ${
-    integerToWords(whole) || "Zero"
-  }`;
-
-  if (paise > 0) {
-    result += ` and ${integerToWords(paise)} Paise`;
-  }
-
-  return `${result} Only`;
+  return (
+    `Rupees ${toWords(rupees) || "Zero"}` +
+    (
+      paise
+        ? ` and ${toWords(paise)} Paise`
+        : ""
+    ) +
+    " Only"
+  );
 };
 
 // =====================================================
 // FORMAT CURRENCY
 // =====================================================
+
 const formatCurrency = (value) => {
-  return Number(value || 0).toLocaleString("en-IN", {
+  return Number(
+    value || 0
+  ).toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 };
 
-
 // =====================================================
-// SEPARATE INVOICE SERIES BY TYPE (INDIAN FINANCIAL YEAR)
-// GST: VC/GST/2026-27/0001
-// Non-GST: VC/NG/2026-27/0001
-// Without GST: VC/WOG/2026-27/0001
+// DEFAULT BUSINESS INFORMATION
 // =====================================================
-const getFinancialYear = (date = new Date()) => {
-  const year = date.getFullYear();
-  const startYear = date.getMonth() >= 3 ? year : year - 1;
-  return `${startYear}-${String(startYear + 1).slice(-2)}`;
-};
 
-const getInvoicePrefix = (type, financialYear = getFinancialYear()) => {
-  const code = type === "GST Invoice"
-    ? "GST"
-    : type === "Non-GST Invoice"
-      ? "NG"
-      : "WOG";
-  return `VC/${code}/${financialYear}/`;
-};
+const DEFAULT_BUSINESS = {
+  name: "VRAJ CREATION",
 
-const getNextInvoiceNumber = (type, bills = []) => {
-  const prefix = getInvoicePrefix(type);
-  const maxSequence = (Array.isArray(bills) ? bills : []).reduce((max, bill) => {
-    const savedType = bill.invoiceType || bill.type || bill.invoice_type || "GST Invoice";
-    const number = String(bill.invoiceNo || bill.billNumber || "");
-    if (savedType !== type || !number.startsWith(prefix)) return max;
-    const sequence = Number(number.slice(prefix.length));
-    return Number.isFinite(sequence) ? Math.max(max, sequence) : max;
-  }, 0);
-  return `${prefix}${String(maxSequence + 1).padStart(4, "0")}`;
+  logo: logoImg,
+
+  address: "Jodhpur, Rajasthan",
+
+  cityState: "Jodhpur, Rajasthan",
+
+  state: "Rajasthan",
+
+  stateCode: "08",
+
+  phone: "+91 8824968974",
+
+  email: "vrajcreationofficial@gmail.com",
+
+  gstin: "08AADPO3512A1ZB",
+
+  pan: "AADPO3512A",
+
+  bankName: "Union Bank of India",
+
+  accountHolder: "VRAJ CREATION",
+
+  accountNo: "401701010035985",
+
+  ifsc: "UBIN0540170",
+
+  branch: "Basni Jodhpur",
+
+  upiId: "8824968974-3@ybl",
+
+  terms:
+    "1. Goods once sold will not be taken back.\n" +
+    "2. All disputes subject to Jodhpur jurisdiction.\n" +
+    "3. Payment should be made within the agreed terms.\n" +
+    "4. Interest @24% p.a. will be charged on delayed payment.",
+
+  signature: "",
 };
 
 // =====================================================
 // DEFAULT CUSTOMER
 // =====================================================
+
 const DEFAULT_CUSTOMER = {
   name: "",
   phone: "",
@@ -245,510 +280,633 @@ const DEFAULT_CUSTOMER = {
 // =====================================================
 // CREATE EMPTY ITEM
 // =====================================================
-const createEmptyItem = () => ({
+
+const createEmptyItem = (
+  invoiceType = "GST Invoice"
+) => ({
   id: `${Date.now()}-${Math.random()}`,
+
   productId: "",
+
   productName: "",
+
   hsnCode: "",
+
   quantity: 1,
+
   price: 0,
 
-  // GST DEFAULT 5%
-  gstRate: 5,
+  gstRate:
+    invoiceType === "GST Invoice"
+      ? 5
+      : 0,
 });
 
 // =====================================================
-// CREATE BILL
+// LOAD SAVED DRAFT
 // =====================================================
-const CreateBill = () => {
+
+const getSavedDraft = () => {
+  try {
+    return JSON.parse(
+      sessionStorage.getItem(
+        "vraj_bill_draft"
+      ) || "{}"
+    );
+  } catch {
+    return {};
+  }
+};
+
+// =====================================================
+// LOAD BUSINESS SETTINGS
+// =====================================================
+
+const getBusinessSettings = () => {
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem(
+        "vraj_business_settings"
+      ) || "{}"
+    );
+
+    return {
+      ...DEFAULT_BUSINESS,
+
+      ...saved,
+
+      logo:
+        saved.logo &&
+        !String(saved.logo).includes(
+          "via.placeholder.com"
+        )
+          ? saved.logo
+          : logoImg,
+    };
+  } catch {
+    return DEFAULT_BUSINESS;
+  }
+};
+
+// =====================================================
+// REUSABLE STYLES
+// =====================================================
+
+const INPUT_STYLE =
+  "w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500";
+
+const CARD_STYLE =
+  "print-card rounded-3xl border border-slate-300 bg-white p-6 shadow-sm";
+
+const HEADING_STYLE =
+  "mb-5 border-b border-slate-300 pb-3 text-sm font-black uppercase tracking-wider";
+
+// =====================================================
+// REUSABLE INPUT FIELD
+// =====================================================
+
+const InputField = ({
+  label,
+  className = "",
+  inputClassName = "",
+  children,
+  multiline = false,
+  ...props
+}) => {
+  return (
+    <div className={className}>
+      <label className="mb-1 block text-xs font-bold">
+        {label}
+      </label>
+
+      {multiline ? (
+        <textarea
+          className={`${INPUT_STYLE} ${inputClassName}`}
+          {...props}
+        />
+      ) : (
+        <input
+          className={`${INPUT_STYLE} ${inputClassName}`}
+          {...props}
+        />
+      )}
+
+      {children}
+    </div>
+  );
+};
+
+// =====================================================
+// SUMMARY ROW
+// =====================================================
+
+const SummaryRow = ({
+  label,
+  value,
+  bold = false,
+}) => (
+  <div
+    className={`flex justify-between border-b py-2 text-sm ${
+      bold ? "font-bold" : ""
+    }`}
+  >
+    <span>{label}</span>
+
+    <span>
+      ₹{formatCurrency(value)}
+    </span>
+  </div>
+);
+
+// =====================================================
+// MAIN CREATE BILL COMPONENT
+// =====================================================
+
+export default function CreateBill() {
   const navigate = useNavigate();
+
+  const [draft] = useState(
+    getSavedDraft
+  );
 
   // ===================================================
   // BUSINESS INFORMATION
   // ===================================================
-  const [businessInfo, setBusinessInfo] = useState({
-    name: "VRAJ CREATION",
-    logo: logoImg,
 
-    address: "Jodhpur, Rajasthan",
-    cityState: "Jodhpur, Rajasthan",
-    state: "Rajasthan",
-    stateCode: "08",
-
-    phone: "+91 8824968974",
-    email: "vrajcreationofficial@gmail.com",
-
-    gstin: "08AADPO3512A1ZB",
-    pan: "AADPO3512A",
-
-    bankName: "Union Bank of India",
-    accountHolder: "VRAJ CREATION",
-    accountNo: "401701010035985",
-    ifsc: "UBIN0540170",
-    branch: "Basni Jodhpur",
-    upiId: "8824968974-3@ybl",
-
-    terms:
-      "1. Goods once sold will not be taken back.\n2. All disputes subject to Jodhpur jurisdiction.\n3. Payment should be made within the agreed terms.\n4. Interest @24% p.a. will be charged on delayed payment.",
-
-    signature: "",
-  });
-
-  // ===================================================
-  // INVOICE
-  // ===================================================
-  const [invoiceNo, setInvoiceNo] = useState(
-    getNextInvoiceNumber("GST Invoice")
+  const [
+    businessInfo,
+    setBusinessInfo,
+  ] = useState(
+    getBusinessSettings
   );
 
-  const [invoiceDate, setInvoiceDate] = useState(
-    new Date().toISOString().split("T")[0]
+  // ===================================================
+  // INVOICE TYPE
+  // ===================================================
+
+  const [
+    invoiceType,
+    setInvoiceType,
+  ] = useState(
+    INVOICE_TYPES.includes(
+      draft.invoiceType
+    )
+      ? draft.invoiceType
+      : "GST Invoice"
   );
 
-  const [panNumber, setPanNumber] = useState("");
+  // ===================================================
+  // INVOICE NUMBER
+  // ===================================================
 
-  const [invoiceType, setInvoiceType] =
-    useState("GST Invoice");
+  const [
+    invoiceNo,
+    setInvoiceNo,
+  ] = useState("");
+
+  const [
+    numberLoading,
+    setNumberLoading,
+  ] = useState(true);
+
+  const [
+    numberError,
+    setNumberError,
+  ] = useState("");
+
+  const [
+    refreshNumber,
+    setRefreshNumber,
+  ] = useState(0);
+
+  // ===================================================
+  // INVOICE DATE
+  // ===================================================
+
+  const [
+    invoiceDate,
+    setInvoiceDate,
+  ] = useState(
+    draft.invoiceDate ||
+    new Date()
+      .toISOString()
+      .split("T")[0]
+  );
+
+  // ===================================================
+  // PAN NUMBER
+  // ===================================================
+
+  const [
+    panNumber,
+    setPanNumber,
+  ] = useState(
+    draft.panNumber || ""
+  );
 
   // ===================================================
   // CUSTOMER
   // ===================================================
-  const [customer, setCustomer] =
-    useState(DEFAULT_CUSTOMER);
+
+  const [
+    customer,
+    setCustomer,
+  ] = useState({
+    ...DEFAULT_CUSTOMER,
+    ...draft.customer,
+  });
 
   // ===================================================
   // ITEMS
   // ===================================================
-  const [items, setItems] = useState([
-    createEmptyItem(),
-  ]);
+
+  const [items, setItems] = useState(
+    Array.isArray(draft.items) &&
+    draft.items.length
+      ? draft.items.map((item) => ({
+          ...createEmptyItem(
+            invoiceType
+          ),
+
+          ...item,
+
+          gstRate:
+            invoiceType === "GST Invoice"
+              ? 5
+              : 0,
+        }))
+      : [
+          createEmptyItem(
+            invoiceType
+          ),
+        ]
+  );
 
   // ===================================================
   // SHIPPING
   // ===================================================
-  const [shippingCharges, setShippingCharges] =
-    useState(0);
+
+  const [
+    shippingCharges,
+    setShippingCharges,
+  ] = useState(
+    draft.shippingCharges ?? 0
+  );
 
   // ===================================================
   // UI STATES
   // ===================================================
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
 
-  const [pincodeLoading, setPincodeLoading] =
-    useState(false);
+  const [
+    loading,
+    setLoading,
+  ] = useState(false);
 
-  const [pincodeMessage, setPincodeMessage] =
-    useState("");
+  const [
+    error,
+    setError,
+  ] = useState("");
+
+  const [
+    success,
+    setSuccess,
+  ] = useState("");
+
+  const [
+    pincodeLoading,
+    setPincodeLoading,
+  ] = useState(false);
+
+  const [
+    pincodeMessage,
+    setPincodeMessage,
+  ] = useState("");
+
+  const pincodeRequestRef =
+    useRef(null);
+
+  const redirectRef =
+    useRef(null);
+
+  const savedRef =
+    useRef(false);
 
   // ===================================================
-  // LOAD BUSINESS SETTINGS + DRAFT
+  // AUTO FETCH NEXT INVOICE NUMBER
   // ===================================================
+
   useEffect(() => {
-    const loadData = async () => {
-      // ===============================================
-      // BUSINESS SETTINGS
-      // ===============================================
-      const savedInfo = localStorage.getItem(
-        "vraj_business_settings"
-      );
+    let active = true;
 
-      if (savedInfo) {
-        try {
-          const parsedInfo = JSON.parse(savedInfo);
+    const fetchNextNumber = async () => {
+      try {
+        setInvoiceNo("");
 
-          setBusinessInfo((prev) => ({
-            ...prev,
-            ...parsedInfo,
+        setNumberError("");
 
-            logo:
-              parsedInfo.logo &&
-              !String(parsedInfo.logo).includes(
-                "via.placeholder.com"
-              )
-                ? parsedInfo.logo
-                : logoImg,
-          }));
-        } catch (err) {
-          console.error(
-            "Business settings error:",
-            err
+        setNumberLoading(true);
+
+        const response = await api.get(
+          "/bills/next-number",
+          {
+            params: {
+              invoiceType,
+            },
+          }
+        );
+
+        if (!active) {
+          return;
+        }
+
+        const billNumber =
+          response.data?.billNumber;
+
+        if (!billNumber) {
+          throw new Error(
+            "Bill number not received."
           );
         }
-      }
 
-      // ===============================================
-      // RESTORE DRAFT
-      // ===============================================
-      const savedDraft = sessionStorage.getItem(
-        "vraj_bill_draft"
-      );
-      let hasSavedInvoiceNo = false;
-      let seriesTypeForLoad = "GST Invoice";
-
-      if (savedDraft) {
-        try {
-          const parsed = JSON.parse(savedDraft);
-
-          if (parsed.customer) {
-            setCustomer({
-              ...DEFAULT_CUSTOMER,
-              ...parsed.customer,
-            });
-          }
-
-          // ===========================================
-          // RESTORE INVOICE TYPE FIRST
-          // ===========================================
-          const restoredInvoiceType =
-            parsed.invoiceType ||
-            "GST Invoice";
-          seriesTypeForLoad = restoredInvoiceType;
-
-          if (parsed.invoiceType) {
-            setInvoiceType(
-              parsed.invoiceType
-            );
-          }
-
-          if (
-            Array.isArray(parsed.items) &&
-            parsed.items.length
-          ) {
-            setItems(
-              parsed.items.map((item) => ({
-                ...createEmptyItem(),
-                ...item,
-
-                // =====================================
-                // WITHOUT GST = 0
-                // GST INVOICE = 5
-                // =====================================
-                gstRate:
-                  restoredInvoiceType === "GST Invoice" ? 5 : 0,
-              }))
-            );
-          }
-
-          if (
-            parsed.shippingCharges !== undefined
-          ) {
-            setShippingCharges(
-              parsed.shippingCharges
-            );
-          }
-
-          if (parsed.invoiceNo) {
-            setInvoiceNo(parsed.invoiceNo);
-            hasSavedInvoiceNo = true;
-          }
-
-          if (parsed.invoiceDate) {
-            setInvoiceDate(parsed.invoiceDate);
-          }
-
-          if (parsed.panNumber) {
-            setPanNumber(String(parsed.panNumber).toUpperCase());
-          }
-
-        } catch (err) {
-          console.error(
-            "Draft restore error:",
-            err
-          );
+        setInvoiceNo(billNumber);
+      } catch (err) {
+        if (!active) {
+          return;
         }
-      }
 
-      // Load the next number from saved invoices, including a fresh session.
-      if (!hasSavedInvoiceNo) {
-        try {
-          const billsResponse = await api.get("/bills");
-          const savedBills = Array.isArray(billsResponse.data?.bills)
-            ? billsResponse.data.bills
-            : Array.isArray(billsResponse.data)
-              ? billsResponse.data
-              : [];
-          setInvoiceNo(getNextInvoiceNumber(seriesTypeForLoad, savedBills));
-        } catch (seriesError) {
-          console.error("Could not load invoice series:", seriesError);
-          setInvoiceNo(getNextInvoiceNumber(seriesTypeForLoad));
+        console.error(
+          "Invoice Number Error:",
+          err
+        );
+
+        setNumberError(
+          err.response?.data?.message ||
+          err.message ||
+          "Unable to load invoice number."
+        );
+      } finally {
+        if (active) {
+          setNumberLoading(false);
         }
       }
     };
 
-    loadData();
-  }, []);
+    fetchNextNumber();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    invoiceType,
+    refreshNumber,
+  ]);
 
   // ===================================================
   // AUTO SAVE DRAFT
   // ===================================================
+
   useEffect(() => {
-    const draftData = {
-      customer,
-      items,
-      shippingCharges,
-      invoiceNo,
-      invoiceDate,
-      panNumber,
-      invoiceType,
-    };
+    if (savedRef.current) {
+      return;
+    }
 
     sessionStorage.setItem(
       "vraj_bill_draft",
-      JSON.stringify(draftData)
+      JSON.stringify({
+        invoiceType,
+
+        invoiceDate,
+
+        panNumber,
+
+        customer,
+
+        items,
+
+        shippingCharges,
+      })
     );
   }, [
+    invoiceType,
+    invoiceDate,
+    panNumber,
     customer,
     items,
     shippingCharges,
-    invoiceNo,
-    invoiceDate,
-    panNumber,
-    invoiceType,
   ]);
+
+  // ===================================================
+  // CLEANUP
+  // ===================================================
+
+  useEffect(() => {
+    return () => {
+      pincodeRequestRef.current?.abort();
+
+      clearTimeout(
+        redirectRef.current
+      );
+    };
+  }, []);
 
   // ===================================================
   // CUSTOMER CHANGE
   // ===================================================
+
   const handleCustomerChange = (
     field,
     value
   ) => {
     setCustomer((prev) => ({
       ...prev,
+
       [field]: value,
     }));
-
-    if (field === "pincode") {
-      setPincodeMessage("");
-    }
   };
 
   // ===================================================
-  // STATE NAME CHANGE
+  // STATE CHANGE
   // ===================================================
-  const handleStateChange = (value) => {
-    const stateName = value.trim();
 
-    const stateCode =
-      getStateCodeByName(stateName);
-
+  const handleStateChange = (
+    value
+  ) => {
     setCustomer((prev) => ({
       ...prev,
-      state: stateName,
+
+      state: value,
+
       stateCode:
-        stateCode || prev.stateCode || "",
+        getStateCodeByName(value),
     }));
 
-    // Clear old pincode result if manually changing state
-    if (
-      stateName &&
-      stateName.toLowerCase() !==
-        String(customer.state || "").toLowerCase()
-    ) {
-      setPincodeMessage("");
-    }
+    setPincodeMessage("");
   };
 
   // ===================================================
   // STATE CODE CHANGE
   // ===================================================
-  const handleStateCodeChange = (value) => {
-    const cleanedCode = String(value)
+
+  const handleStateCodeChange = (
+    value
+  ) => {
+    const code = String(value)
       .replace(/\D/g, "")
       .slice(0, 2);
 
-    const stateName =
-      STATE_CODES[cleanedCode] || "";
-
     setCustomer((prev) => ({
       ...prev,
-      stateCode: cleanedCode,
+
+      stateCode: code,
 
       state:
-        stateName ||
-        prev.state ||
-        "",
+        STATE_CODES[code] ||
+        prev.state,
     }));
   };
 
   // ===================================================
-  // PINCODE -> CITY + STATE + STATE CODE
+  // PINCODE LOOKUP
   // ===================================================
+
   const fetchPincodeDetails = async (
-    pincode
+    value
   ) => {
-    const cleanPincode = String(pincode || "")
+    const pincode = String(value)
       .replace(/\D/g, "")
       .slice(0, 6);
 
-    setCustomer((prev) => ({
-      ...prev,
-      pincode: cleanPincode,
-    }));
+    pincodeRequestRef.current?.abort();
+
+    handleCustomerChange(
+      "pincode",
+      pincode
+    );
 
     setPincodeMessage("");
 
-    if (cleanPincode.length !== 6) {
+    setPincodeLoading(false);
+
+    if (pincode.length !== 6) {
       return;
     }
+
+    const controller =
+      new AbortController();
+
+    pincodeRequestRef.current =
+      controller;
 
     try {
       setPincodeLoading(true);
 
-      setPincodeMessage(
-        "Fetching city and state..."
-      );
-
       const response = await fetch(
-        `https://api.postalpincode.in/pincode/${cleanPincode}`
+        `https://api.postalpincode.in/pincode/${pincode}`,
+        {
+          signal: controller.signal,
+        }
       );
 
       if (!response.ok) {
         throw new Error(
-          "Pincode service unavailable"
+          "Pincode service unavailable."
         );
       }
 
-      const data = await response.json();
+      const data =
+        await response.json();
 
       const result = data?.[0];
 
       if (
-        !result ||
-        result.Status !== "Success" ||
-        !Array.isArray(result.PostOffice) ||
-        result.PostOffice.length === 0
+        result?.Status !== "Success" ||
+        !result.PostOffice?.length
       ) {
         setPincodeMessage(
-          "Invalid pincode or details not found."
+          "Invalid pincode."
         );
 
         return;
       }
 
-      const postOffice = result.PostOffice[0];
+      const postOffice =
+        result.PostOffice[0];
 
-      const stateName =
+      const state =
         postOffice.State || "";
 
-      const district =
-        postOffice.District || "";
-
-      const division =
-        postOffice.Division || "";
-
-      const cityName =
-        district ||
-        division ||
+      const city =
+        postOffice.District ||
+        postOffice.Division ||
         postOffice.Block ||
         postOffice.Name ||
         "";
 
-      const stateCode =
-        getStateCodeByName(stateName);
-
       setCustomer((prev) => ({
         ...prev,
 
-        pincode: cleanPincode,
+        pincode,
 
-        city:
-          cityName ||
-          prev.city ||
-          "",
+        city: city || prev.city,
 
-        state:
-          stateName ||
-          prev.state ||
-          "",
+        state: state || prev.state,
 
         stateCode:
-          stateCode ||
-          prev.stateCode ||
-          "",
+          getStateCodeByName(state) ||
+          prev.stateCode,
       }));
 
-      // =============================================
-      // SHOW ONLY CITY + STATE
-      // =============================================
       setPincodeMessage(
-        `${cityName}${
-          stateName
-            ? `, ${stateName}`
-            : ""
-        }`
+        `${city}, ${state}`
       );
     } catch (err) {
-      console.error(
-        "Pincode fetch error:",
-        err
-      );
-
-      setPincodeMessage(
-        "Unable to fetch pincode details."
-      );
+      if (
+        err.name !== "AbortError"
+      ) {
+        setPincodeMessage(
+          "Unable to fetch pincode details."
+        );
+      }
     } finally {
-      setPincodeLoading(false);
+      if (!controller.signal.aborted) {
+        setPincodeLoading(false);
+      }
     }
   };
 
   // ===================================================
   // INVOICE TYPE CHANGE
   // ===================================================
-  const handleInvoiceTypeChange = async (value) => {
+
+  const handleInvoiceTypeChange = (
+    value
+  ) => {
+    if (
+      !INVOICE_TYPES.includes(value)
+    ) {
+      return;
+    }
+
+    if (value === invoiceType) {
+      return;
+    }
+
+    setInvoiceNo("");
+
+    setNumberLoading(true);
+
+    setNumberError("");
+
     setInvoiceType(value);
 
-    // Find the next available number within this invoice type's own series.
-    try {
-      const billsResponse = await api.get("/bills");
-      const savedBills = Array.isArray(billsResponse.data?.bills)
-        ? billsResponse.data.bills
-        : Array.isArray(billsResponse.data)
-          ? billsResponse.data
-          : [];
-      setInvoiceNo(getNextInvoiceNumber(value, savedBills));
-    } catch (seriesError) {
-      console.error("Could not load invoice series:", seriesError);
-      setInvoiceNo(getNextInvoiceNumber(value));
-    }
-
-    // ===============================================
-    // WITHOUT GST = GST RATE MUST BE ZERO
-    // ===============================================
-    if (value === "Without GST") {
-      setItems((prevItems) =>
-        prevItems.map((item) => ({
-          ...item,
-          gstRate: 0,
-        }))
-      );
-
-      return;
-    }
-
-    // ===============================================
-    // GST INVOICE = GST RATE 5%
-    // ===============================================
-    if (value === "GST Invoice") {
-      setItems((prevItems) =>
-        prevItems.map((item) => ({
-          ...item,
-          gstRate: 5,
-        }))
-      );
-
-      return;
-    }
-
-    // ===============================================
-    // NON-GST EXISTING BEHAVIOUR
-    // ===============================================
-    setItems((prevItems) =>
-      prevItems.map((item) => ({
+    setItems((prev) =>
+      prev.map((item) => ({
         ...item,
-        gstRate: 0,
+
+        gstRate:
+          value === "GST Invoice"
+            ? 5
+            : 0,
       }))
     );
   };
@@ -756,30 +914,24 @@ const CreateBill = () => {
   // ===================================================
   // ITEM CHANGE
   // ===================================================
+
   const handleItemChange = (
     id,
     field,
     value
   ) => {
-    setItems((prevItems) =>
-      prevItems.map((item) =>
+    setItems((prev) =>
+      prev.map((item) =>
         item.id === id
           ? {
               ...item,
 
-              [field]:
-                field === "gstRate"
-                  ? invoiceType === "GST Invoice"
-                    ? 5
-                    : 0
-                  : value,
+              [field]: value,
 
-              // =====================================
-              // WITHOUT GST = 0
-              // OTHERWISE EXISTING GST VALUE
-              // =====================================
               gstRate:
-                invoiceType === "GST Invoice" ? 5 : 0,
+                invoiceType === "GST Invoice"
+                  ? 5
+                  : 0,
             }
           : item
       )
@@ -789,303 +941,242 @@ const CreateBill = () => {
   // ===================================================
   // ADD ITEM
   // ===================================================
+
   const addItemRow = () => {
     setItems((prev) => [
       ...prev,
-      {
-        ...createEmptyItem(),
 
-        // =============================================
-        // NEW ITEM GST
-        // =============================================
-        gstRate:
-          invoiceType === "GST Invoice" ? 5 : 0,
-      },
+      createEmptyItem(
+        invoiceType
+      ),
     ]);
   };
 
   // ===================================================
   // REMOVE ITEM
   // ===================================================
-  const removeItemRow = (id) => {
-    if (items.length <= 1) {
-      return;
-    }
 
+  const removeItemRow = (
+    id
+  ) => {
     setItems((prev) =>
-      prev.filter((item) => item.id !== id)
+      prev.length > 1
+        ? prev.filter(
+            (item) =>
+              item.id !== id
+          )
+        : prev
     );
   };
 
   // ===================================================
-  // CALCULATE TOTALS
+  // GST CALCULATION
   // ===================================================
-  const calculateTotals = useMemo(() => {
-    let subtotal = 0;
-    let totalTaxable = 0;
-    let totalGst = 0;
 
-    // =================================================
-    // VRAJ CREATION IS IN RAJASTHAN
-    // STATE CODE = 08
-    // =================================================
-    const businessStateCode = "08";
+  const isGSTInvoice =
+    invoiceType === "GST Invoice";
 
-    const customerStateCode = String(
+  const gstRate =
+    isGSTInvoice ? 5 : 0;
+
+  const calc = useMemo(() => {
+    const rawCode = String(
       customer.stateCode || ""
-    )
-      .trim()
-      .padStart(2, "0");
+    ).trim();
 
-    const customerState = String(
+    const stateCode = rawCode
+      ? rawCode.padStart(2, "0")
+      : "";
+
+    const stateName = String(
       customer.state || ""
     )
       .trim()
       .toLowerCase();
 
-    // =================================================
-    // GST TYPE
-    // =================================================
-    let isInterstate = false;
+    const isInterstate =
+      stateCode
+        ? stateCode !== "08"
+        : Boolean(
+            stateName &&
+            stateName !== "rajasthan"
+          );
 
-    if (customerStateCode) {
-      isInterstate =
-        customerStateCode !==
-        businessStateCode;
-    } else if (customerState) {
-      isInterstate =
-        customerState !==
-        "rajasthan";
-    }
+    const subtotal = items.reduce(
+      (sum, item) => {
+        const quantity =
+          Number(item.quantity) || 0;
 
-    // ===============================================
-    // IMPORTANT GST FLAG
-    // ONLY GST INVOICE CAN HAVE GST
-    // WITHOUT GST = ALWAYS ZERO
-    // ===============================================
-    const isGSTInvoice =
-      String(invoiceType || "").trim() ===
-      "GST Invoice";
+        const price =
+          Number(item.price) || 0;
 
-    const isWithoutGST =
-      String(invoiceType || "").trim() ===
-      "Without GST";
+        return (
+          sum +
+          quantity * price
+        );
+      },
+      0
+    );
 
-    // ===============================================
-    // GST GROUPS
-    // ===============================================
-    const gstGroups = {};
+    const totalTaxable =
+      subtotal;
 
-    items.forEach((item) => {
-      const quantity =
-        Number(item.quantity) || 0;
+    const totalGst =
+      (totalTaxable * gstRate) /
+      100;
 
-      const price =
-        Number(item.price) || 0;
-
-      // =============================================
-      // GST RATE
-      // =============================================
-      const gstRate = isGSTInvoice
-        ? 5
-        : 0;
-
-      // =============================================
-      // EXTRA SAFETY
-      // WITHOUT GST ALWAYS ZERO
-      // =============================================
-      const finalGstRate = isWithoutGST
-        ? 0
-        : gstRate;
-
-      const lineTaxable =
-        quantity * price;
-
-      const lineGst =
-        (lineTaxable * finalGstRate) /
-        100;
-
-      subtotal += lineTaxable;
-      totalTaxable += lineTaxable;
-      totalGst += lineGst;
-
-      if (finalGstRate > 0) {
-        if (!gstGroups[finalGstRate]) {
-          gstGroups[finalGstRate] = {
-            rate: finalGstRate,
-            taxable: 0,
-            gst: 0,
-          };
-        }
-
-        gstGroups[finalGstRate].taxable +=
-          lineTaxable;
-
-        gstGroups[finalGstRate].gst +=
-          lineGst;
-      }
-    });
-
-    // ===============================================
-    // TAX SPLIT
-    // ===============================================
     const cgst =
       isGSTInvoice &&
-      !isWithoutGST &&
       !isInterstate
         ? totalGst / 2
         : 0;
 
     const sgst =
       isGSTInvoice &&
-      !isWithoutGST &&
       !isInterstate
         ? totalGst / 2
         : 0;
 
     const igst =
       isGSTInvoice &&
-      !isWithoutGST &&
       isInterstate
         ? totalGst
         : 0;
 
-    // ===============================================
-    // SHIPPING
-    // ===============================================
     const shipping =
       Number(shippingCharges) || 0;
 
-    // ===============================================
-    // TOTAL BEFORE ROUNDING
-    // ===============================================
     const beforeRoundOff =
       totalTaxable +
       totalGst +
       shipping;
 
-    // ===============================================
-    // GRAND TOTAL
-    // ===============================================
     const grandTotal =
       Math.round(beforeRoundOff);
 
     const roundOff =
-      grandTotal - beforeRoundOff;
+      grandTotal -
+      beforeRoundOff;
 
     return {
       subtotal,
+
       totalTaxable,
+
       totalGst,
 
       cgst,
+
       sgst,
+
       igst,
 
       shipping,
 
       beforeRoundOff,
-      grandTotal,
+
       roundOff,
 
-      isInterstate,
+      grandTotal,
 
-      gstGroups:
-        Object.values(gstGroups),
+      isInterstate,
     };
   }, [
     items,
     shippingCharges,
-    invoiceType,
+    gstRate,
+    isGSTInvoice,
     customer.state,
     customer.stateCode,
   ]);
 
-  const calc = calculateTotals;
-
   // ===================================================
   // PLACE OF SUPPLY
   // ===================================================
-  const placeOfSupply = useMemo(() => {
-    const state =
-      String(
-        customer.state || ""
-      ).trim();
 
-    const code =
-      String(
-        customer.stateCode || ""
-      )
-        .trim()
-        .padStart(2, "0");
+  const placeOfSupply = useMemo(() => {
+    const state = String(
+      customer.state || ""
+    ).trim();
+
+    const code = String(
+      customer.stateCode || ""
+    ).trim();
 
     if (state && code) {
       return `${state} (${code})`;
     }
 
-    if (state) {
-      return state;
-    }
-
-    if (code && STATE_CODES[code]) {
-      return `${STATE_CODES[code]} (${code})`;
-    }
-
-    return "-";
+    return state ||
+      STATE_CODES[code] ||
+      "-";
   }, [
     customer.state,
     customer.stateCode,
   ]);
 
-  // ===================================================
-  // AMOUNT IN WORDS
-  // ===================================================
   const amountInWords =
     convertNumberToWords(
       calc.grandTotal
     );
 
   // ===================================================
-  // SAVE INVOICE
+  // SAVE AND GENERATE INVOICE
   // ===================================================
+
   const handleSaveInvoice = async (
     e
   ) => {
     e.preventDefault();
 
-    setLoading(true);
+    if (
+      loading ||
+      savedRef.current
+    ) {
+      return;
+    }
+
     setError("");
+
     setSuccess("");
 
-    // ===============================================
-    // VALIDATE CUSTOMER NAME
-    // ===============================================
-    if (!customer.name?.trim()) {
+    if (
+      numberLoading ||
+      !invoiceNo
+    ) {
+      setError(
+        "Please load the invoice number first."
+      );
+
+      return;
+    }
+
+    // =================================================
+    // CUSTOMER VALIDATION
+    // =================================================
+
+    if (!customer.name.trim()) {
       setError(
         "Please enter customer name."
       );
 
-      setLoading(false);
       return;
     }
 
-    // ===============================================
-    // VALIDATE ADDRESS
-    // ===============================================
     if (
-      !customer.billingAddress?.trim()
+      !customer.billingAddress.trim()
     ) {
       setError(
         "Please enter customer address."
       );
 
-      setLoading(false);
       return;
     }
 
-    // ===============================================
+    // =================================================
     // VALID ITEMS
-    // ===============================================
+    // =================================================
+
     const validItems = items
       .filter(
         (item) =>
@@ -1094,10 +1185,9 @@ const CreateBill = () => {
           Number(item.price) > 0
       )
       .map((item) => ({
-        productId:
-          item.productId
-            ?.toString()
-            .trim() || "",
+        productId: String(
+          item.productId || ""
+        ).trim(),
 
         productName:
           item.productName?.trim() ||
@@ -1113,15 +1203,7 @@ const CreateBill = () => {
         price:
           Number(item.price) || 0,
 
-        // =========================================
-        // WITHOUT GST = 0
-        // GST INVOICE = 5
-        // =========================================
-        gstRate:
-          invoiceType === "GST Invoice" &&
-          invoiceType !== "Without GST"
-            ? 5
-            : 0,
+        gstRate,
       }));
 
     if (!validItems.length) {
@@ -1129,61 +1211,79 @@ const CreateBill = () => {
         "Please add at least one product."
       );
 
-      setLoading(false);
       return;
     }
 
-    // ===============================================
-    // NORMALIZE CUSTOMER DATA
-    // ===============================================
+    if (
+      validItems.some(
+        (item) =>
+          item.quantity < 1 ||
+          item.price < 0 ||
+          !Number.isFinite(
+            item.quantity
+          ) ||
+          !Number.isFinite(
+            item.price
+          )
+      )
+    ) {
+      setError(
+        "Please enter valid quantity and price."
+      );
+
+      return;
+    }
+
+    // =================================================
+    // NORMALIZE CUSTOMER
+    // =================================================
+
     const cleanCustomer = {
-      name:
-        customer.name?.trim() || "",
+      name: customer.name.trim(),
 
-      phone:
-        customer.phone?.trim() || "",
+      phone: customer.phone.trim(),
 
-      gstin:
-        customer.gstin?.trim() || "",
+      gstin: customer.gstin.trim(),
 
-      panNumber: panNumber.trim().toUpperCase(),
+      panNumber:
+        panNumber.trim().toUpperCase(),
 
       billingAddress:
-        customer.billingAddress?.trim() || "",
+        customer.billingAddress.trim(),
 
       shippingAddress:
-        customer.shippingAddress?.trim() || "",
+        customer.shippingAddress.trim() ||
+        customer.billingAddress.trim(),
 
-      city:
-        customer.city?.trim() || "",
+      city: customer.city.trim(),
 
-      state:
-        customer.state?.trim() || "",
+      state: customer.state.trim(),
 
-      stateCode:
+      stateCode: String(
         customer.stateCode
-          ?.toString()
-          .trim() || "",
+      ).trim(),
 
-      pincode:
+      pincode: String(
         customer.pincode
-          ?.toString()
-          .trim() || "",
+      ).trim(),
     };
 
-    // ===============================================
-    // PAYLOAD
-    // ===============================================
+    // =================================================
+    // BILL PAYLOAD
+    // =================================================
+
     const payload = {
       invoiceNo,
+
       invoiceDate,
-      panNumber: panNumber.trim().toUpperCase(),
+
       invoiceType,
 
-      // CUSTOMER OBJECT
+      panNumber:
+        panNumber.toUpperCase().trim(),
+
       customer: cleanCustomer,
 
-      // CUSTOMER FLAT FIELDS
       customerName:
         cleanCustomer.name,
 
@@ -1235,7 +1335,6 @@ const CreateBill = () => {
       pincode:
         cleanCustomer.pincode,
 
-      // PLACE OF SUPPLY
       placeOfSupply,
 
       placeOfSupplyState:
@@ -1244,10 +1343,8 @@ const CreateBill = () => {
       placeOfSupplyStateCode:
         cleanCustomer.stateCode,
 
-      // PRODUCTS
       items: validItems,
 
-      // SUMMARY
       summary: {
         subtotal:
           calc.subtotal,
@@ -1285,7 +1382,6 @@ const CreateBill = () => {
         amountInWords,
       },
 
-      // BACKWARD COMPATIBILITY
       subTotal:
         calc.subtotal,
 
@@ -1323,121 +1419,64 @@ const CreateBill = () => {
         calc.isInterstate,
     };
 
-    console.log(
-      "===================================="
-    );
+    // =================================================
+    // API REQUEST
+    // =================================================
 
-    console.log(
-      "GENERATE BILL PAYLOAD:"
-    );
-
-    console.log(
-      JSON.stringify(
-        payload,
-        null,
-        2
-      )
-    );
-
-    console.log(
-      "CUSTOMER:",
-      cleanCustomer
-    );
-
-    console.log(
-      "PLACE OF SUPPLY:",
-      placeOfSupply
-    );
-
-    console.log(
-      "GST TYPE:",
-      invoiceType === "Without GST"
-        ? "Without GST — GST 0%"
-        : invoiceType === "Non-GST Invoice"
-        ? "Non-GST Invoice"
-        : calc.isInterstate
-        ? "IGST 5%"
-        : "CGST 2.5% + SGST 2.5%"
-    );
-
-    console.log(
-      "GST TOTAL:",
-      invoiceType === "Without GST"
-        ? 0
-        : calc.totalGst
-    );
-
-    console.log(
-      "CGST:",
-      invoiceType === "Without GST"
-        ? 0
-        : calc.cgst
-    );
-
-    console.log(
-      "SGST:",
-      invoiceType === "Without GST"
-        ? 0
-        : calc.sgst
-    );
-
-    console.log(
-      "IGST:",
-      invoiceType === "Without GST"
-        ? 0
-        : calc.igst
-    );
-
-    console.log(
-      "GRAND TOTAL:",
-      calc.grandTotal
-    );
-
-    console.log(
-      "===================================="
-    );
-
-    // ===============================================
-    // API
-    // ===============================================
     try {
+      setLoading(true);
+
       const response = await api.post(
         "/bills/generate",
         payload
       );
 
-      console.log(
-        "BILL GENERATED:",
-        response.data
-      );
+      const savedBill =
+        response.data?.bill;
 
-      // =============================================
-      // CLEAR DRAFT
-      // =============================================
+      savedRef.current = true;
+
+      // ===============================================
+      // USE ACTUAL SERVER GENERATED BILL NUMBER
+      // ===============================================
+
+      if (savedBill?.billNumber) {
+        setInvoiceNo(
+          savedBill.billNumber
+        );
+      }
+
       sessionStorage.removeItem(
         "vraj_bill_draft"
       );
 
       setSuccess(
-        "Invoice Generated Successfully!"
+        `Invoice generated successfully! Bill No: ${
+          savedBill?.billNumber ||
+          invoiceNo
+        }`
       );
 
-      // =============================================
-      // REDIRECT
-      // =============================================
-      setTimeout(() => {
-        navigate("/invoices");
-      }, 1200);
+      // ===============================================
+      // REDIRECT TO INVOICES
+      // ===============================================
+navigate("/invoices", {
+  replace: true,
+});
     } catch (err) {
       console.error(
-        "Generate bill error:",
-        err.response?.data || err
+        "Generate Bill Error:",
+        err
       );
 
       setError(
         err.response?.data?.message ||
-          err.message ||
-          "Failed to generate invoice."
+        err.message ||
+        "Failed to generate invoice."
+      );
+
+      setRefreshNumber(
+        (prev) => prev + 1
       );
     } finally {
       setLoading(false);
@@ -1445,103 +1484,105 @@ const CreateBill = () => {
   };
 
   // ===================================================
-  // PRINT PREVIEW
+  // GST TYPE LABEL
   // ===================================================
-  const handlePrintPreview = () => {
-    window.print();
-  };
+
+  const gstTypeLabel =
+    !isGSTInvoice
+      ? invoiceType
+      : calc.isInterstate
+        ? "Inter-State — IGST 5%"
+        : "Intra-State — CGST 2.5% + SGST 2.5%";
 
   // ===================================================
   // GST BREAKDOWN
   // ===================================================
+
   const renderGSTBreakdown = () => {
-    // ===============================================
-    // WITHOUT GST / NON GST = NO GST BREAKDOWN
-    // ===============================================
-    if (
-      invoiceType !== "GST Invoice"
-    ) {
+    if (!isGSTInvoice) {
       return null;
     }
 
-    if (
-      calc.gstGroups.length === 0
-    ) {
-      return (
-        <div className="text-xs text-slate-500">
-          No GST applicable.
-        </div>
-      );
-    }
-
     return (
-      <div className="space-y-3">
-
+      <div className="space-y-2">
         {calc.isInterstate ? (
-          <>
-            <div className="flex justify-between">
-              <span>
-                IGST 5%
-              </span>
-
-              <span className="font-semibold">
-                ₹
-                {formatCurrency(
-                  calc.igst
-                )}
-              </span>
-            </div>
-          </>
+          <SummaryRow
+            label="IGST 5%"
+            value={calc.igst}
+          />
         ) : (
           <>
-            <div className="flex justify-between">
-              <span>
-                CGST 2.5%
-              </span>
+            <SummaryRow
+              label="CGST 2.5%"
+              value={calc.cgst}
+            />
 
-              <span className="font-semibold">
-                ₹
-                {formatCurrency(
-                  calc.cgst
-                )}
-              </span>
-            </div>
-
-            <div className="flex justify-between">
-              <span>
-                SGST 2.5%
-              </span>
-
-              <span className="font-semibold">
-                ₹
-                {formatCurrency(
-                  calc.sgst
-                )}
-              </span>
-            </div>
+            <SummaryRow
+              label="SGST 2.5%"
+              value={calc.sgst}
+            />
           </>
         )}
 
-        <div className="flex justify-between border-t pt-2 font-bold">
-          <span>Total GST</span>
-
-          <span>
-            ₹
-            {formatCurrency(
-              calc.totalGst
-            )}
-          </span>
-        </div>
-
+        <SummaryRow
+          label="Total GST"
+          value={calc.totalGst}
+          bold
+        />
       </div>
     );
   };
 
   // ===================================================
-  // UI
+  // ITEM INPUT
   // ===================================================
+
+  const renderItemInput = (
+    item,
+    field,
+    type = "text",
+    extraProps = {}
+  ) => (
+    <input
+      type={type}
+      value={item[field]}
+      onChange={(e) =>
+        handleItemChange(
+          item.id,
+          field,
+          e.target.value
+        )
+      }
+      className={INPUT_STYLE}
+      {...extraProps}
+    />
+  );
+
+  // ===================================================
+  // ITEM TOTAL
+  // ===================================================
+
+  const getItemTotal = (item) => {
+    const taxable =
+      (Number(item.quantity) || 0) *
+      (Number(item.price) || 0);
+
+    return (
+      taxable +
+      (taxable * gstRate) / 100
+    );
+  };
+
+  // ===================================================
+  // PAGE UI
+  // ===================================================
+
   return (
     <>
+      {/* ==============================================
+          PRINT STYLE
+      ============================================== */}
+
       <style>
         {`
           @media print {
@@ -1585,12 +1626,14 @@ const CreateBill = () => {
 
       <div className="print-container mx-auto min-h-screen max-w-7xl bg-slate-50 p-4 font-sans text-slate-800 sm:p-8">
 
-        {/* =================================================
+        {/* ============================================
             PAGE HEADER
-        ================================================= */}
+        ============================================ */}
+
         <div className="no-print mb-6 flex flex-col gap-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm md:flex-row md:items-center md:justify-between">
 
           <div>
+
             <p className="text-xs font-black uppercase tracking-widest text-amber-600">
               Invoice Management
             </p>
@@ -1600,10 +1643,9 @@ const CreateBill = () => {
             </h1>
 
             <p className="mt-1 text-sm text-slate-500">
-              Create GST invoice with
-              automatic CGST, SGST and IGST
-              calculation.
+              Create GST, Non-GST and Without GST invoices.
             </p>
+
           </div>
 
           <button
@@ -1615,42 +1657,41 @@ const CreateBill = () => {
           >
             ← Back to Bills
           </button>
+
         </div>
 
-        {/* =================================================
-            INVOICE FORM
-        ================================================= */}
         <form
           onSubmit={handleSaveInvoice}
           className="space-y-6"
         >
 
-          {/* =================================================
+          {/* ==========================================
               BUSINESS HEADER
-          ================================================= */}
+          ========================================== */}
+
           <div className="print-card rounded-2xl border border-slate-300 bg-white shadow-sm">
 
             <div className="grid grid-cols-1 gap-5 p-6 md:grid-cols-[1fr_auto]">
 
               <div>
+
                 <h2 className="text-3xl font-black uppercase tracking-wide text-slate-900">
                   {businessInfo.name}
                 </h2>
 
                 <div className="mt-3 space-y-1 text-sm text-slate-600">
+
                   <p>
                     {businessInfo.address}
                   </p>
 
                   <p>
-                    Phone:{" "}
-                    {businessInfo.phone}
+                    Phone: {businessInfo.phone}
                   </p>
 
                   {businessInfo.email && (
                     <p>
-                      Email:{" "}
-                      {businessInfo.email}
+                      Email: {businessInfo.email}
                     </p>
                   )}
 
@@ -1667,41 +1708,78 @@ const CreateBill = () => {
                       {businessInfo.pan}
                     </b>
                   </p>
+
                 </div>
+
               </div>
 
               <div className="flex items-start justify-end">
-                {businessInfo.logo ? (
-                  <img
-                    src={businessInfo.logo}
-                    alt="Business Logo"
-                    className="h-24 w-32 rounded-lg object-contain"
-                    onError={(e) => {
-                      e.currentTarget.onerror =
-                        null;
 
-                      e.currentTarget.src =
-                        logoImg;
-                    }}
-                  />
-                ) : (
-                  <div className="flex h-24 w-32 items-center justify-center rounded-lg bg-amber-600 text-2xl font-black text-white">
-                    VC
-                  </div>
-                )}
+                <img
+                  src={
+                    businessInfo.logo ||
+                    logoImg
+                  }
+                  alt="Business Logo"
+                  className="h-24 w-32 rounded-lg object-contain"
+                  onError={(e) => {
+                    e.currentTarget.onerror =
+                      null;
+
+                    e.currentTarget.src =
+                      logoImg;
+                  }}
+                />
+
               </div>
+
             </div>
 
             <div className="border-t-2 border-slate-800 px-6 py-3 text-center">
+
               <h3 className="text-lg font-black uppercase">
                 {invoiceType}
               </h3>
+
             </div>
+
+            {/* PRINT INVOICE NUMBER */}
+
+            <div className="hidden border-t border-slate-300 p-3 text-sm print:block">
+
+              <p>
+                Bill No:{" "}
+                <b>
+                  {invoiceNo || "-"}
+                </b>
+              </p>
+
+              <p>
+                Invoice Date:{" "}
+                {invoiceDate}
+              </p>
+
+              {panNumber && (
+                <p>
+                  Customer PAN:{" "}
+                  {panNumber}
+                </p>
+              )}
+
+              {!success && (
+                <p className="font-bold">
+                  Draft Preview — Not Yet Issued
+                </p>
+              )}
+
+            </div>
+
           </div>
 
-          {/* =================================================
+          {/* ==========================================
               INVOICE DETAILS
-          ================================================= */}
+          ========================================== */}
+
           <div className="no-print rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
 
             <h3 className="mb-5 text-sm font-black uppercase tracking-wider text-amber-600">
@@ -1710,415 +1788,343 @@ const CreateBill = () => {
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
 
-              {/* INVOICE NUMBER */}
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Invoice Number
-                </label>
+              {/* AUTOMATIC BILL NUMBER */}
 
-                <input
-                  type="text"
-                  value={invoiceNo}
-                  onChange={(e) =>
-                    setInvoiceNo(
-                      e.target.value
-                    )
-                  }
-                  required
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm font-bold text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
+              <InputField
+                label="Invoice Number"
+                type="text"
+                value={invoiceNo}
+                readOnly
+                placeholder={
+                  numberLoading
+                    ? "Loading..."
+                    : "Invoice number"
+                }
+                inputClassName="bg-slate-100 font-black"
+              />
 
               {/* INVOICE DATE */}
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  Invoice Date
-                </label>
 
-                <input
-                  type="date"
-                  value={invoiceDate}
-                  onChange={(e) =>
-                    setInvoiceDate(
-                      e.target.value
-                    )
-                  }
-                  required
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
+              <InputField
+                label="Invoice Date"
+                type="date"
+                value={invoiceDate}
+                onChange={(e) =>
+                  setInvoiceDate(
+                    e.target.value
+                  )
+                }
+                required
+              />
 
-              {/* CUSTOMER PAN NUMBER */}
-              <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                  PAN Number
-                </label>
-                <input
-                  type="text"
-                  value={panNumber}
-                  onChange={(e) => setPanNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10))}
-                  maxLength={10}
-                  placeholder="Enter PAN Number (optional)"
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm uppercase text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
+              {/* PAN NUMBER */}
+
+              <InputField
+                label="PAN Number"
+                type="text"
+                value={panNumber}
+                maxLength={10}
+                placeholder="Enter PAN Number"
+                onChange={(e) =>
+                  setPanNumber(
+                    e.target.value
+                      .toUpperCase()
+                      .replace(
+                        /[^A-Z0-9]/g,
+                        ""
+                      )
+                      .slice(0, 10)
+                  )
+                }
+              />
 
               {/* INVOICE TYPE */}
+
               <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
+
+                <label className="mb-1 block text-xs font-bold">
                   Invoice Type
                 </label>
 
                 <select
                   value={invoiceType}
+                  disabled={
+                    loading ||
+                    Boolean(success)
+                  }
                   onChange={(e) =>
                     handleInvoiceTypeChange(
                       e.target.value
                     )
                   }
-                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 outline-none focus:border-amber-500"
+                  className={INPUT_STYLE}
                 >
-                  <option value="GST Invoice">
-                    GST Invoice
-                  </option>
-
-                  <option value="Non-GST Invoice">
-                    Non-GST Invoice
-                  </option>
-
-                  <option value="Without GST">
-                    Without GST
-                  </option>
+                  {INVOICE_TYPES.map(
+                    (type) => (
+                      <option
+                        key={type}
+                        value={type}
+                      >
+                        {type}
+                      </option>
+                    )
+                  )}
                 </select>
+
               </div>
 
             </div>
+
+            {numberError && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+
+                <span>
+                  {numberError}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRefreshNumber(
+                      (prev) => prev + 1
+                    )
+                  }
+                  className="rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white"
+                >
+                  Retry
+                </button>
+
+              </div>
+            )}
+
           </div>
 
-          {/* =================================================
-              CUSTOMER
-          ================================================= */}
-          <div className="print-card rounded-3xl border border-slate-300 bg-white p-6 shadow-sm">
+          {/* ==========================================
+              CUSTOMER DETAILS
+          ========================================== */}
 
-            <h3 className="mb-5 border-b border-slate-300 pb-3 text-sm font-black uppercase tracking-wider">
+          <div className={CARD_STYLE}>
+
+            <h3 className={HEADING_STYLE}>
               Details of Receiver / Billed To
             </h3>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
 
-              {/* NAME */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  Customer Name *
-                </label>
+              <InputField
+                label="Customer Name *"
+                value={customer.name}
+                required
+                placeholder="Customer Name"
+                onChange={(e) =>
+                  handleCustomerChange(
+                    "name",
+                    e.target.value
+                  )
+                }
+              />
 
-                <input
-                  type="text"
-                  value={customer.name}
+              <InputField
+                label="Mobile Number"
+                value={customer.phone}
+                placeholder="Mobile Number"
+                onChange={(e) =>
+                  handleCustomerChange(
+                    "phone",
+                    e.target.value
+                  )
+                }
+              />
+
+              {isGSTInvoice && (
+                <InputField
+                  label="Customer GSTIN"
+                  value={customer.gstin}
+                  placeholder="GSTIN"
                   onChange={(e) =>
                     handleCustomerChange(
-                      "name",
-                      e.target.value
+                      "gstin",
+                      e.target.value.toUpperCase()
                     )
                   }
-                  placeholder="Customer Name"
-                  required
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
                 />
-              </div>
-
-              {/* PHONE */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  Mobile Number
-                </label>
-
-                <input
-                  type="text"
-                  value={customer.phone}
-                  onChange={(e) =>
-                    handleCustomerChange(
-                      "phone",
-                      e.target.value
-                    )
-                  }
-                  placeholder="Mobile Number"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
-
-              {/* GSTIN */}
-              {invoiceType ===
-                "GST Invoice" && (
-                <div>
-                  <label className="mb-1 block text-xs font-bold">
-                    Customer GSTIN
-                  </label>
-
-                  <input
-                    type="text"
-                    value={
-                      customer.gstin
-                    }
-                    onChange={(e) =>
-                      handleCustomerChange(
-                        "gstin",
-                        e.target.value.toUpperCase()
-                      )
-                    }
-                    placeholder="GSTIN"
-                    className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm uppercase text-slate-800 outline-none focus:border-amber-500"
-                  />
-                </div>
               )}
 
-              {/* PINCODE */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  Pincode
-                </label>
-
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={
-                    customer.pincode
-                  }
-                  onChange={(e) =>
-                    fetchPincodeDetails(
-                      e.target.value
-                    )
-                  }
-                  placeholder="Enter 6 digit Pincode"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-
-                {/* AUTO CITY + STATE */}
+              <InputField
+                label="Pincode"
+                value={customer.pincode}
+                maxLength={6}
+                inputMode="numeric"
+                placeholder="Enter 6 digit Pincode"
+                onChange={(e) =>
+                  fetchPincodeDetails(
+                    e.target.value
+                  )
+                }
+              >
                 {pincodeLoading && (
-                  <p className="mt-1 text-[11px] font-semibold text-amber-600">
-                    Fetching city, state...
+                  <p className="mt-1 text-xs font-bold text-amber-600">
+                    Fetching city and state...
                   </p>
                 )}
 
                 {!pincodeLoading &&
                   pincodeMessage && (
-                    <div className="mt-1 rounded-md bg-emerald-50 px-2 py-1">
-                      <p className="text-[11px] font-bold text-emerald-700">
-                        📍 {pincodeMessage}
-                      </p>
-                    </div>
-                  )}
-              </div>
-
-              {/* ADDRESS */}
-              <div className="md:col-span-2 lg:col-span-4">
-                <label className="mb-1 block text-xs font-bold">
-                  Customer Address *
-                </label>
-
-                <textarea
-                  rows={2}
-                  value={
-                    customer.billingAddress
-                  }
-                  onChange={(e) =>
-                    handleCustomerChange(
-                      "billingAddress",
-                      e.target.value
-                    )
-                  }
-                  placeholder="Enter complete customer address"
-                  required
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
-
-              {/* CITY */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  City
-                </label>
-
-                <input
-                  type="text"
-                  value={customer.city}
-                  onChange={(e) =>
-                    handleCustomerChange(
-                      "city",
-                      e.target.value
-                    )
-                  }
-                  placeholder="City"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
-
-              {/* STATE */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  State
-                </label>
-
-                <input
-                  type="text"
-                  value={customer.state}
-                  onChange={(e) =>
-                    handleStateChange(
-                      e.target.value
-                    )
-                  }
-                  placeholder="Rajasthan"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-
-                {customer.state && (
-                  <p className="mt-1 text-[11px] font-semibold text-emerald-600">
-                    State Code:{" "}
-                    {customer.stateCode ||
-                      "Not found"}
-                  </p>
-                )}
-              </div>
-
-              {/* STATE CODE */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  State Code
-                </label>
-
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={2}
-                  value={
-                    customer.stateCode
-                  }
-                  onChange={(e) =>
-                    handleStateCodeChange(
-                      e.target.value
-                    )
-                  }
-                  placeholder="08"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm font-bold text-slate-800 outline-none focus:border-amber-500"
-                />
-
-                {customer.stateCode &&
-                  STATE_CODES[
-                    customer.stateCode
-                  ] && (
-                    <p className="mt-1 text-[11px] font-semibold text-emerald-600">
-                      {
-                        STATE_CODES[
-                          customer.stateCode
-                        ]
-                      }
+                    <p className="mt-1 text-xs font-bold text-emerald-700">
+                      {pincodeMessage}
                     </p>
                   )}
-              </div>
+              </InputField>
 
-              {/* SHIPPING ADDRESS */}
-              <div>
-                <label className="mb-1 block text-xs font-bold">
-                  Shipping Address
-                </label>
+              <InputField
+                label="Customer Address *"
+                multiline
+                rows={2}
+                required
+                className="md:col-span-2 lg:col-span-4"
+                value={
+                  customer.billingAddress
+                }
+                placeholder="Enter complete customer address"
+                onChange={(e) =>
+                  handleCustomerChange(
+                    "billingAddress",
+                    e.target.value
+                  )
+                }
+              />
 
-                <input
-                  type="text"
-                  value={
-                    customer.shippingAddress
-                  }
-                  onChange={(e) =>
-                    handleCustomerChange(
-                      "shippingAddress",
-                      e.target.value
-                    )
-                  }
-                  placeholder="Shipping Address"
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm text-slate-800 outline-none focus:border-amber-500"
-                />
-              </div>
+              <InputField
+                label="City"
+                value={customer.city}
+                onChange={(e) =>
+                  handleCustomerChange(
+                    "city",
+                    e.target.value
+                  )
+                }
+              />
+
+              <InputField
+                label="State"
+                value={customer.state}
+                placeholder="Rajasthan"
+                onChange={(e) =>
+                  handleStateChange(
+                    e.target.value
+                  )
+                }
+              />
+
+              <InputField
+                label="State Code"
+                value={
+                  customer.stateCode
+                }
+                maxLength={2}
+                inputMode="numeric"
+                placeholder="08"
+                onChange={(e) =>
+                  handleStateCodeChange(
+                    e.target.value
+                  )
+                }
+              />
+
+              <InputField
+                label="Shipping Address"
+                value={
+                  customer.shippingAddress
+                }
+                onChange={(e) =>
+                  handleCustomerChange(
+                    "shippingAddress",
+                    e.target.value
+                  )
+                }
+              />
 
               {/* PLACE OF SUPPLY */}
+
               <div className="md:col-span-2 lg:col-span-4">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
 
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:flex-row sm:items-center sm:justify-between">
 
-                    <div>
-                      <p className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
-                        Place of Supply
-                      </p>
+                  <div>
 
-                      <p className="mt-1 text-base font-black text-emerald-900">
-                        {placeOfSupply}
-                      </p>
-                    </div>
+                    <p className="text-[10px] font-black uppercase text-emerald-700">
+                      Place of Supply
+                    </p>
 
-                    <div className="text-left sm:text-right">
-                      <p className="text-[10px] font-black uppercase text-slate-500">
-                        GST Type
-                      </p>
-
-                      <p className="mt-1 text-sm font-black">
-                        {invoiceType ===
-                        "Without GST"
-                          ? "Without GST"
-                          : invoiceType ===
-                            "Non-GST Invoice"
-                          ? "Non-GST"
-                          : calc.isInterstate
-                          ? "Inter-State — IGST 5%"
-                          : "Intra-State — CGST 2.5% + SGST 2.5%"}
-                      </p>
-                    </div>
+                    <p className="mt-1 font-black text-emerald-900">
+                      {placeOfSupply}
+                    </p>
 
                   </div>
+
+                  <div className="sm:text-right">
+
+                    <p className="text-[10px] font-black uppercase text-slate-500">
+                      GST Type
+                    </p>
+
+                    <p className="mt-1 text-sm font-black">
+                      {gstTypeLabel}
+                    </p>
+
+                  </div>
+
                 </div>
+
               </div>
 
             </div>
+
           </div>
 
-          {/* =================================================
+          {/* ==========================================
               PRODUCTS
-          ================================================= */}
+          ========================================== */}
+
           <div className="print-card overflow-hidden rounded-3xl border border-slate-300 bg-white shadow-sm">
 
-            {/* PRODUCTS HEADER */}
             <div className="no-print flex flex-col gap-3 border-b border-slate-300 p-4 sm:p-6 md:flex-row md:items-center md:justify-between">
 
-              <div className="min-w-0">
+              <div>
+
                 <h3 className="text-sm font-black uppercase tracking-wider text-amber-600">
                   Products / Items
                 </h3>
 
-                <p className="mt-1 text-xs leading-5 text-slate-500">
+                <p className="mt-1 text-xs text-slate-500">
                   Product ID manually enter karein.
-                  Product database se koi selection nahi hoga.
                 </p>
+
               </div>
 
               <button
                 type="button"
                 onClick={addItemRow}
-                className="w-full shrink-0 rounded-xl bg-amber-600 px-4 py-3 text-xs font-bold text-white transition hover:bg-amber-700 sm:w-auto"
+                className="rounded-xl bg-amber-600 px-4 py-3 text-xs font-bold text-white transition hover:bg-amber-700"
               >
                 + Add Item
               </button>
+
             </div>
 
-            {/* =================================================
-                DESKTOP TABLE
-            ================================================= */}
-            <div className="hidden overflow-x-auto lg:block">
+            {/* ========================================
+                DESKTOP PRODUCT TABLE
+            ======================================== */}
 
-              <table className="w-full min-w-[1050px] border-collapse text-xs">
+            <div className="hidden overflow-x-auto lg:block print:block">
+
+              <table className="w-full min-w-[1000px] border-collapse text-xs print:min-w-0">
 
                 <thead>
+
                   <tr className="bg-slate-100 text-left text-[11px] font-black uppercase text-slate-600">
 
-                    <th className="border p-3 text-center">
+                    <th className="border p-3">
                       #
                     </th>
 
@@ -2134,533 +2140,346 @@ const CreateBill = () => {
                       HSN
                     </th>
 
-                    <th className="border p-3 text-center">
+                    <th className="border p-3">
                       Qty
                     </th>
 
-                    <th className="border p-3 text-right">
+                    <th className="border p-3">
                       Rate
                     </th>
 
-                    {invoiceType === "GST Invoice" && (
-                      <th className="border p-3 text-center">
+                    {isGSTInvoice && (
+                      <th className="border p-3">
                         GST
                       </th>
                     )}
 
-                    <th className="border p-3 text-right">
+                    <th className="border p-3">
                       Amount
                     </th>
 
-                    <th className="no-print border p-3 text-center">
+                    <th className="no-print border p-3">
                       Action
                     </th>
 
                   </tr>
+
                 </thead>
 
                 <tbody>
-                  {items.map((item, index) => {
-                    const qty =
-                      Number(item.quantity) || 0;
 
-                    const rate =
-                      Number(item.price) || 0;
-
-                    // =========================================
-                    // ONLY GST INVOICE HAS GST
-                    // WITHOUT GST = 0
-                    // =========================================
-                    const gstRate =
-                      invoiceType === "GST Invoice"
-                        ? 5
-                        : 0;
-
-                    const taxable =
-                      qty * rate;
-
-                    const gst =
-                      (taxable * gstRate) / 100;
-
-                    const total =
-                      taxable + gst;
-
-                    return (
+                  {items.map(
+                    (item, index) => (
                       <tr
                         key={item.id}
                         className="border-b"
                       >
 
-                        {/* SERIAL */}
-                        <td className="border p-2 text-center font-bold">
+                        <td className="border p-2 text-center">
                           {index + 1}
                         </td>
 
-                        {/* PRODUCT ID */}
                         <td className="border p-2">
-                          <input
-                            type="text"
-                            value={item.productId || ""}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "productId",
-                                e.target.value
-                              )
-                            }
-                            placeholder="Product ID"
-                            className="w-full min-w-[150px] rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
-                          />
-                        </td>
-
-                        {/* PRODUCT NAME */}
-                        <td className="border p-2">
-                          <input
-                            type="text"
-                            value={item.productName || ""}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "productName",
-                                e.target.value
-                              )
-                            }
-                            placeholder="Product Name"
-                            className="w-full min-w-[220px] rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800 outline-none focus:border-amber-500"
-                          />
-                        </td>
-
-                        {/* HSN */}
-                        <td className="border p-2">
-                          <input
-                            type="text"
-                            value={item.hsnCode || ""}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "hsnCode",
-                                e.target.value
-                              )
-                            }
-                            placeholder="HSN"
-                            className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-800 outline-none focus:border-amber-500"
-                          />
-                        </td>
-
-                        {/* QTY */}
-                        <td className="border p-2">
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.quantity}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "quantity",
-                                e.target.value
-                              )
-                            }
-                            className="w-20 rounded-lg border border-slate-300 bg-white p-2 text-center text-xs text-slate-800 outline-none"
-                          />
-                        </td>
-
-                        {/* RATE */}
-                        <td className="border p-2">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.price}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "price",
-                                e.target.value
-                              )
-                            }
-                            className="w-24 rounded-lg border border-slate-300 bg-white p-2 text-right text-xs text-slate-800 outline-none"
-                          />
-                        </td>
-
-                        {/* GST */}
-                        {invoiceType === "GST Invoice" && (
-                          <td className="border p-2">
-                            <div className="flex h-[34px] w-20 items-center justify-center rounded-lg border border-amber-300 bg-amber-50 text-xs font-black text-amber-700">
-                              5%
-                            </div>
-                          </td>
-                        )}
-
-                        {/* AMOUNT */}
-                        <td className="border p-2 text-right font-black">
-                          ₹{formatCurrency(total)}
-                        </td>
-
-                        {/* DELETE */}
-                        <td className="no-print border p-2 text-center">
-                          {items.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                removeItemRow(item.id)
-                              }
-                              className="rounded-lg bg-rose-100 px-2 py-1 font-black text-rose-600 transition hover:bg-rose-200"
-                            >
-                              ✕
-                            </button>
+                          {renderItemInput(
+                            item,
+                            "productId"
                           )}
                         </td>
 
+                        <td className="border p-2">
+                          {renderItemInput(
+                            item,
+                            "productName"
+                          )}
+                        </td>
+
+                        <td className="border p-2">
+                          {renderItemInput(
+                            item,
+                            "hsnCode"
+                          )}
+                        </td>
+
+                        <td className="border p-2">
+                          {renderItemInput(
+                            item,
+                            "quantity",
+                            "number",
+                            {
+                              min: 1,
+                            }
+                          )}
+                        </td>
+
+                        <td className="border p-2">
+                          {renderItemInput(
+                            item,
+                            "price",
+                            "number",
+                            {
+                              min: 0,
+                              step: "0.01",
+                            }
+                          )}
+                        </td>
+
+                        {isGSTInvoice && (
+                          <td className="border p-2 text-center font-bold text-amber-700">
+                            5%
+                          </td>
+                        )}
+
+                        <td className="border p-2 text-right font-black">
+                          ₹{formatCurrency(
+                            getItemTotal(item)
+                          )}
+                        </td>
+
+                        <td className="no-print border p-2 text-center">
+
+                          <button
+                            type="button"
+                            disabled={
+                              items.length === 1
+                            }
+                            onClick={() =>
+                              removeItemRow(
+                                item.id
+                              )
+                            }
+                            className="rounded-lg bg-red-50 px-3 py-2 font-bold text-red-600 disabled:opacity-40"
+                          >
+                            Remove
+                          </button>
+
+                        </td>
+
                       </tr>
-                    );
-                  })}
+                    )
+                  )}
+
                 </tbody>
 
               </table>
+
             </div>
 
-            {/* =================================================
-                MOBILE / TABLET CARD VIEW
-            ================================================= */}
-            <div className="space-y-4 p-3 sm:p-4 lg:hidden">
+            {/* ========================================
+                MOBILE PRODUCT CARDS
+            ======================================== */}
 
-              {items.map((item, index) => {
-                const qty =
-                  Number(item.quantity) || 0;
+            <div className="space-y-4 p-4 lg:hidden print:hidden">
 
-                const rate =
-                  Number(item.price) || 0;
-
-                // =========================================
-                // ONLY GST INVOICE HAS GST
-                // WITHOUT GST = 0
-                // =========================================
-                const gstRate =
-                  invoiceType === "GST Invoice"
-                    ? 5
-                    : 0;
-
-                const taxable =
-                  qty * rate;
-
-                const gst =
-                  (taxable * gstRate) / 100;
-
-                const total =
-                  taxable + gst;
-
-                return (
+              {items.map(
+                (item, index) => (
                   <div
                     key={item.id}
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50"
+                    className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-4"
                   >
 
-                    {/* ITEM HEADER */}
-                    <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-3 sm:px-4">
+                    <div className="flex items-center justify-between">
 
-                      <div className="flex min-w-0 items-center gap-2">
+                      <h4 className="font-black">
+                        Item {index + 1}
+                      </h4>
 
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-black text-white">
-                          {index + 1}
-                        </span>
-
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                            Item
-                          </p>
-
-                          <p className="truncate text-sm font-black text-slate-800">
-                            {item.productName?.trim() ||
-                              item.productId?.trim() ||
-                              `Product ${index + 1}`}
-                          </p>
-                        </div>
-
-                      </div>
-
-                      {items.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            removeItemRow(item.id)
-                          }
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-sm font-black text-rose-600 transition hover:bg-rose-200"
-                          aria-label={`Remove item ${index + 1}`}
-                        >
-                          ✕
-                        </button>
-                      )}
-
-                    </div>
-
-                    {/* ITEM BODY */}
-                    <div className="space-y-4 p-3 sm:p-4">
-
-                      {/* PRODUCT ID + HSN */}
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-
-                        {/* PRODUCT ID */}
-                        <div>
-                          <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            Product ID
-                          </label>
-
-                          <input
-                            type="text"
-                            value={item.productId || ""}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "productId",
-                                e.target.value
-                              )
-                            }
-                            placeholder="Enter Product ID"
-                            className="w-full min-w-0 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                          />
-                        </div>
-
-                        {/* HSN */}
-                        <div>
-                          <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            HSN Code
-                          </label>
-
-                          <input
-                            type="text"
-                            value={item.hsnCode || ""}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "hsnCode",
-                                e.target.value
-                              )
-                            }
-                            placeholder="7326"
-                            className="w-full min-w-0 rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                          />
-                        </div>
-
-                      </div>
-
-                      {/* PRODUCT NAME */}
-                      <div>
-                        <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                          Product Name
-                        </label>
-
-                        <input
-                          type="text"
-                          value={item.productName || ""}
-                          onChange={(e) =>
-                            handleItemChange(
-                              item.id,
-                              "productName",
-                              e.target.value
-                            )
-                          }
-                          placeholder="Enter Product Name"
-                          className="w-full min-w-0 rounded-xl border border-slate-300 bg-white p-3 text-sm font-medium text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                        />
-                      </div>
-
-                      {/* QTY + RATE + GST */}
-                      <div
-                        className={
-                          invoiceType === "GST Invoice"
-                            ? "grid grid-cols-2 gap-3 sm:grid-cols-3"
-                            : "grid grid-cols-2 gap-3"
+                      <button
+                        type="button"
+                        disabled={
+                          items.length === 1
                         }
+                        onClick={() =>
+                          removeItemRow(
+                            item.id
+                          )
+                        }
+                        className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-40"
                       >
-
-                        {/* QTY */}
-                        <div>
-                          <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            Quantity
-                          </label>
-
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.quantity}
-                            onChange={(e) =>
-                              handleItemChange(
-                                item.id,
-                                "quantity",
-                                e.target.value
-                              )
-                            }
-                            className="w-full min-w-0 rounded-xl border border-slate-300 bg-white p-3 text-center text-sm font-bold text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                          />
-                        </div>
-
-                        {/* RATE */}
-                        <div>
-                          <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            Rate
-                          </label>
-
-                          <div className="relative">
-                            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">
-                              ₹
-                            </span>
-
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={item.price}
-                              onChange={(e) =>
-                                handleItemChange(
-                                  item.id,
-                                  "price",
-                                  e.target.value
-                                )
-                              }
-                              className="w-full min-w-0 rounded-xl border border-slate-300 bg-white p-3 pl-8 text-right text-sm font-bold text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                            />
-                          </div>
-                        </div>
-
-                        {/* GST */}
-                        {invoiceType === "GST Invoice" && (
-                          <div className="col-span-2 sm:col-span-1">
-                            <label className="mb-1.5 block text-[10px] font-black uppercase tracking-wider text-slate-500">
-                              GST
-                            </label>
-
-                            <div className="flex h-[46px] w-full items-center justify-center rounded-xl border border-amber-300 bg-amber-50 text-sm font-black text-amber-700">
-                              5%
-                            </div>
-                          </div>
-                        )}
-
-                      </div>
-
-                      {/* AMOUNT */}
-                      <div className="rounded-xl border border-slate-200 bg-white p-3">
-
-                        <div className="flex items-center justify-between gap-3">
-
-                          <div>
-                            <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                              Item Amount
-                            </p>
-
-                            <p className="mt-1 text-xs text-slate-500">
-                              {qty} × ₹{formatCurrency(rate)}
-                              {invoiceType === "GST Invoice"
-                                ? " + GST"
-                                : ""}
-                            </p>
-                          </div>
-
-                          <div className="shrink-0 text-right">
-                            <p className="text-lg font-black text-slate-900">
-                              ₹{formatCurrency(total)}
-                            </p>
-                          </div>
-
-                        </div>
-
-                        {invoiceType === "GST Invoice" && (
-                          <div className="mt-2 border-t border-slate-100 pt-2 text-right text-[11px] font-semibold text-slate-500">
-                            Taxable: ₹
-                            {formatCurrency(taxable)}
-                            {" • "}
-                            GST 5%: ₹
-                            {formatCurrency(gst)}
-                          </div>
-                        )}
-
-                      </div>
+                        Remove
+                      </button>
 
                     </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+
+                      <InputField
+                        label="Product ID"
+                        value={
+                          item.productId
+                        }
+                        onChange={(e) =>
+                          handleItemChange(
+                            item.id,
+                            "productId",
+                            e.target.value
+                          )
+                        }
+                      />
+
+                      <InputField
+                        label="HSN Code"
+                        value={
+                          item.hsnCode
+                        }
+                        onChange={(e) =>
+                          handleItemChange(
+                            item.id,
+                            "hsnCode",
+                            e.target.value
+                          )
+                        }
+                      />
+
+                    </div>
+
+                    <InputField
+                      label="Product Name"
+                      value={
+                        item.productName
+                      }
+                      onChange={(e) =>
+                        handleItemChange(
+                          item.id,
+                          "productName",
+                          e.target.value
+                        )
+                      }
+                    />
+
+                    <div className="grid grid-cols-2 gap-3">
+
+                      <InputField
+                        label="Quantity"
+                        type="number"
+                        min={1}
+                        value={
+                          item.quantity
+                        }
+                        onChange={(e) =>
+                          handleItemChange(
+                            item.id,
+                            "quantity",
+                            e.target.value
+                          )
+                        }
+                      />
+
+                      <InputField
+                        label="Rate"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={
+                          item.price
+                        }
+                        onChange={(e) =>
+                          handleItemChange(
+                            item.id,
+                            "price",
+                            e.target.value
+                          )
+                        }
+                      />
+
+                    </div>
+
+                    {isGSTInvoice && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-center font-black text-amber-700">
+                        GST 5%
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between rounded-xl bg-white p-3">
+
+                      <span className="text-sm font-bold">
+                        Item Amount
+                      </span>
+
+                      <span className="text-lg font-black">
+                        ₹{formatCurrency(
+                          getItemTotal(item)
+                        )}
+                      </span>
+
+                    </div>
+
                   </div>
-                );
-              })}
+                )
+              )}
 
             </div>
 
           </div>
 
-          {/* =================================================
-              BOTTOM SECTION
-          ================================================= */}
+          {/* ==========================================
+              BANK DETAILS AND SUMMARY
+          ========================================== */}
+
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
 
             {/* BANK DETAILS */}
-            <div className="print-card rounded-3xl border border-slate-300 bg-white p-6 shadow-sm">
 
-              <h3 className="mb-4 border-b border-slate-300 pb-3 text-sm font-black uppercase tracking-wider">
+            <div className={CARD_STYLE}>
+
+              <h3 className={HEADING_STYLE}>
                 Bank Details
               </h3>
 
               <div className="space-y-2 text-sm">
 
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    Bank Name:
-                  </span>
+                {[
+                  [
+                    "Bank Name",
+                    businessInfo.bankName,
+                  ],
 
-                  <span>
-                    {businessInfo.bankName}
-                  </span>
-                </div>
+                  [
+                    "A/C Holder",
+                    businessInfo.accountHolder,
+                  ],
 
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    A/C Holder:
-                  </span>
+                  [
+                    "A/C Number",
+                    businessInfo.accountNo,
+                  ],
 
-                  <span>
-                    {businessInfo.accountHolder}
-                  </span>
-                </div>
+                  [
+                    "IFSC Code",
+                    businessInfo.ifsc,
+                  ],
 
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    A/C Number:
-                  </span>
+                  [
+                    "Branch",
+                    businessInfo.branch,
+                  ],
 
-                  <span>
-                    {businessInfo.accountNo}
-                  </span>
-                </div>
+                  [
+                    "UPI ID",
+                    businessInfo.upiId,
+                  ],
+                ].map(
+                  ([label, value]) => (
+                    <div
+                      key={label}
+                      className="flex justify-between gap-4"
+                    >
 
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    IFSC Code:
-                  </span>
+                      <span className="font-bold">
+                        {label}:
+                      </span>
 
-                  <span>
-                    {businessInfo.ifsc}
-                  </span>
-                </div>
+                      <span className="text-right">
+                        {value}
+                      </span>
 
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    Branch:
-                  </span>
-
-                  <span>
-                    {businessInfo.branch}
-                  </span>
-                </div>
-
-                <div className="flex justify-between gap-4">
-                  <span className="font-bold">
-                    UPI ID:
-                  </span>
-
-                  <span>
-                    {businessInfo.upiId}
-                  </span>
-                </div>
+                    </div>
+                  )
+                )}
 
               </div>
 
-              {/* TERMS */}
+              {/* TERMS AND CONDITIONS */}
+
               <div className="mt-6">
 
                 <h4 className="mb-2 text-xs font-black uppercase">
@@ -2676,12 +2495,13 @@ const CreateBill = () => {
                     setBusinessInfo(
                       (prev) => ({
                         ...prev,
+
                         terms:
                           e.target.value,
                       })
                     )
                   }
-                  className="no-print w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800 outline-none focus:border-amber-500"
+                  className={`no-print ${INPUT_STYLE}`}
                 />
 
                 <div className="hidden whitespace-pre-line text-[10px] leading-5 print:block">
@@ -2692,32 +2512,23 @@ const CreateBill = () => {
 
             </div>
 
-            {/* SUMMARY */}
-            <div className="print-card rounded-3xl border border-slate-300 bg-white p-6 shadow-sm">
+            {/* ========================================
+                INVOICE SUMMARY
+            ======================================== */}
 
-              <h3 className="mb-4 border-b border-slate-300 pb-3 text-sm font-black uppercase tracking-wider">
+            <div className={CARD_STYLE}>
+
+              <h3 className={HEADING_STYLE}>
                 Invoice Summary
               </h3>
 
-              {/* TOTAL BEFORE TAX */}
-              <div className="flex justify-between border-b py-2 text-sm">
+              <SummaryRow
+                label="Total Amount Before Tax"
+                value={calc.totalTaxable}
+                bold
+              />
 
-                <span className="font-bold">
-                  Total Amount Before Tax
-                </span>
-
-                <span className="font-bold">
-                  ₹
-                  {formatCurrency(
-                    calc.totalTaxable
-                  )}
-                </span>
-
-              </div>
-
-              {/* GST */}
-              {invoiceType ===
-                "GST Invoice" && (
+              {isGSTInvoice && (
                 <div className="border-b py-3">
 
                   <h4 className="mb-2 text-xs font-black uppercase text-slate-500">
@@ -2730,6 +2541,7 @@ const CreateBill = () => {
               )}
 
               {/* SHIPPING */}
+
               <div className="flex items-center justify-between border-b py-3 text-sm">
 
                 <span>
@@ -2738,7 +2550,7 @@ const CreateBill = () => {
 
                 <input
                   type="number"
-                  min="0"
+                  min={0}
                   step="0.01"
                   value={
                     shippingCharges
@@ -2748,35 +2560,24 @@ const CreateBill = () => {
                       e.target.value
                     )
                   }
-                  className="no-print w-28 rounded-lg border border-slate-300 bg-white p-2 text-right text-slate-800"
+                  className="no-print w-28 rounded-lg border border-slate-300 bg-white p-2 text-right"
                 />
 
                 <span className="hidden font-bold print:block">
-                  ₹
-                  {formatCurrency(
+                  ₹{formatCurrency(
                     calc.shipping
                   )}
                 </span>
 
               </div>
 
-              {/* ROUND OFF */}
-              <div className="flex justify-between border-b py-2 text-sm text-slate-500">
+              <SummaryRow
+                label="Round Off"
+                value={calc.roundOff}
+              />
 
-                <span>
-                  Round Off
-                </span>
+              {/* GRAND TOTAL */}
 
-                <span>
-                  ₹
-                  {formatCurrency(
-                    calc.roundOff
-                  )}
-                </span>
-
-              </div>
-
-              {/* TOTAL AFTER TAX */}
               <div className="mt-3 flex justify-between rounded-xl bg-slate-900 px-4 py-4 text-lg font-black text-white">
 
                 <span>
@@ -2784,28 +2585,29 @@ const CreateBill = () => {
                 </span>
 
                 <span>
-                  ₹
-                  {formatCurrency(
+                  ₹{formatCurrency(
                     calc.grandTotal
                   )}
                 </span>
 
               </div>
 
-              {/* AMOUNT WORDS */}
+              {/* AMOUNT IN WORDS */}
+
               <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4">
 
                 <p className="mb-1 text-[10px] font-black uppercase text-amber-800">
                   Amount in Words
                 </p>
 
-                <p className="text-sm font-bold text-slate-800">
+                <p className="text-sm font-bold">
                   {amountInWords}
                 </p>
 
               </div>
 
-              {/* PLACE OF SUPPLY SUMMARY */}
+              {/* PLACE OF SUPPLY */}
+
               <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
 
                 <div className="flex justify-between gap-4">
@@ -2822,89 +2624,29 @@ const CreateBill = () => {
 
               </div>
 
-              {/* GST SUMMARY */}
-              {invoiceType ===
-                "GST Invoice" && (
+              {/* TAX SUMMARY */}
+
+              {isGSTInvoice && (
                 <div className="mt-4 rounded-xl border border-slate-300 p-4">
 
                   <p className="mb-2 text-[10px] font-black uppercase text-slate-500">
                     Tax Summary
                   </p>
 
-                  {calc.isInterstate ? (
-                    <div className="flex justify-between text-sm font-bold">
-
-                      <span>
-                        IGST 5% Total
-                      </span>
-
-                      <span>
-                        ₹
-                        {formatCurrency(
-                          calc.igst
-                        )}
-                      </span>
-
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex justify-between text-sm font-bold">
-
-                        <span>
-                          CGST 2.5% Total
-                        </span>
-
-                        <span>
-                          ₹
-                          {formatCurrency(
-                            calc.cgst
-                          )}
-                        </span>
-
-                      </div>
-
-                      <div className="mt-1 flex justify-between text-sm font-bold">
-
-                        <span>
-                          SGST 2.5% Total
-                        </span>
-
-                        <span>
-                          ₹
-                          {formatCurrency(
-                            calc.sgst
-                          )}
-                        </span>
-
-                      </div>
-                    </>
-                  )}
-
-                  <div className="mt-2 flex justify-between border-t pt-2 text-sm font-black">
-
-                    <span>
-                      Total GST
-                    </span>
-
-                    <span>
-                      ₹
-                      {formatCurrency(
-                        calc.totalGst
-                      )}
-                    </span>
-
-                  </div>
+                  {renderGSTBreakdown()}
 
                 </div>
               )}
 
             </div>
+
           </div>
 
-          {/* =================================================
-              SIGNATURE
-          ================================================= */}
-          <div className="print-card rounded-3xl border border-slate-300 bg-white p-6">
+          {/* ==========================================
+              AUTHORIZED SIGNATURE
+          ========================================== */}
+
+          <div className={CARD_STYLE}>
 
             <div className="flex min-h-[145px] items-end justify-end">
 
@@ -2934,55 +2676,71 @@ const CreateBill = () => {
 
           </div>
 
-          {/* =================================================
-              ERROR
-          ================================================= */}
+          {/* ==========================================
+              ERROR MESSAGE
+          ========================================== */}
+
           {error && (
-            <div className="no-print rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-bold text-rose-700">
+            <div className="no-print rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
               ⚠️ {error}
             </div>
           )}
 
-          {/* =================================================
-              SUCCESS
-          ================================================= */}
+          {/* ==========================================
+              SUCCESS MESSAGE
+          ========================================== */}
+
           {success && (
             <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold text-emerald-700">
               ✅ {success}
             </div>
           )}
 
-          {/* =================================================
-              BUTTONS
-          ================================================= */}
+          {/* ==========================================
+              ACTION BUTTONS
+          ========================================== */}
+
           <div className="no-print flex flex-col gap-3 sm:flex-row">
 
             <button
               type="button"
-              onClick={
-                handlePrintPreview
+              disabled={
+                numberLoading ||
+                !invoiceNo
               }
-              className="flex-1 rounded-2xl bg-slate-800 p-4 text-sm font-black text-white shadow-lg transition hover:bg-slate-700"
+              onClick={() =>
+                window.print()
+              }
+              className="flex-1 rounded-2xl bg-slate-800 p-4 text-sm font-black text-white shadow-lg transition hover:bg-slate-700 disabled:opacity-50"
             >
-              🖨️ Print Preview
+              Print Preview
             </button>
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={
+                loading ||
+                numberLoading ||
+                !invoiceNo ||
+                Boolean(success)
+              }
               className="flex-[2] rounded-2xl bg-amber-600 p-4 text-sm font-black text-white shadow-lg transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading
                 ? "Generating Invoice..."
-                : "Save & Generate Invoice →"}
+                : numberLoading
+                  ? "Loading Bill Number..."
+                  : success
+                    ? "Invoice Saved"
+                    : "Save & Generate Invoice →"}
             </button>
 
           </div>
 
         </form>
+
       </div>
+
     </>
   );
-};
-
-export default CreateBill;
+}

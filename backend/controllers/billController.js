@@ -1,16 +1,104 @@
 ﻿const Bill = require("../models/Bill");
 
 // =====================================================
-// GET NEXT UNIQUE BILL NUMBER
+// INVOICE TYPES
 // =====================================================
-const getNextBillNumber = async () => {
-  const year = new Date().getFullYear();
+
+const INVOICE_TYPES = [
+  "GST Invoice",
+  "Non-GST Invoice",
+  "Without GST",
+];
+
+const isValidInvoiceType = (type) => {
+  return INVOICE_TYPES.includes(type);
+};
+
+// =====================================================
+// GET CURRENT YEAR
+// =====================================================
+
+const getCurrentYear = () => {
+  return new Intl.DateTimeFormat("en", {
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
+};
+
+// =====================================================
+// FORMAT BILL NUMBER
+// =====================================================
+
+const formatBillNumber = (year, number) => {
+  return `VRAJ-${year}-${String(number).padStart(
+    3,
+    "0"
+  )}`;
+};
+
+// =====================================================
+// BILL SERIES COUNTER COLLECTION
+// =====================================================
+
+const getCounterCollection = () => {
+  return Bill.db.collection(
+    "bill_series_counters"
+  );
+};
+
+const getCounterId = (invoiceType, year) => {
+  return `${invoiceType}:${year}`;
+};
+
+// =====================================================
+// VERIFY DATABASE INDEX
+// =====================================================
+
+const verifyBillIndex = async () => {
+  const indexes =
+    await Bill.db.collection("bills").indexes();
+
+  const hasCompoundIndex = indexes.some(
+    (index) =>
+      index.unique &&
+      Object.keys(index.key).length === 2 &&
+      index.key.invoiceType === 1 &&
+      index.key.billNumber === 1
+  );
+
+  const hasOldIndex = indexes.some(
+    (index) =>
+      index.unique &&
+      Object.keys(index.key).length === 1 &&
+      index.key.billNumber === 1
+  );
+
+  if (!hasCompoundIndex || hasOldIndex) {
+    const error = new Error(
+      "Bill series index migration is required."
+    );
+
+    error.code = "BILL_INDEX_MIGRATION_REQUIRED";
+
+    throw error;
+  }
+};
+
+// =====================================================
+// GET HIGHEST EXISTING BILL NUMBER
+// =====================================================
+
+const getHighestBillNumber = async (
+  invoiceType,
+  year
+) => {
   const prefix = `VRAJ-${year}-`;
 
-  // Current year ke bills find karo
   const bills = await Bill.find({
+    invoiceType,
+
     billNumber: {
-      $regex: `^${prefix}`,
+      $regex: `^${prefix}[0-9]+$`,
     },
   })
     .select("billNumber")
@@ -19,199 +107,444 @@ const getNextBillNumber = async () => {
   let maxNumber = 0;
 
   for (const bill of bills) {
-    const match = String(bill.billNumber || "").match(
-      new RegExp(`^VRAJ-${year}-(\\d+)$`)
+    const billNumber = String(
+      bill.billNumber || ""
     );
 
-    if (match) {
-      const number = Number(match[1]);
+    const sequence = Number(
+      billNumber.slice(prefix.length)
+    );
 
-      if (Number.isFinite(number) && number > maxNumber) {
-        maxNumber = number;
-      }
+    if (
+      Number.isSafeInteger(sequence) &&
+      sequence > maxNumber
+    ) {
+      maxNumber = sequence;
     }
   }
 
-  let nextNumber = maxNumber + 1;
+  return maxNumber;
+};
 
-  // Extra safety check
-  while (true) {
-    const billNumber = `${prefix}${String(nextNumber).padStart(
-      3,
-      "0"
-    )}`;
+// =====================================================
+// UPDATE COUNTER MAXIMUM
+// =====================================================
 
-    const exists = await Bill.exists({
-      billNumber,
-    });
+const updateCounterMaximum = async (
+  invoiceType,
+  year,
+  sequence
+) => {
+  const counters = getCounterCollection();
 
-    if (!exists) {
-      return billNumber;
+  const filter = {
+    _id: getCounterId(invoiceType, year),
+  };
+
+  try {
+    await counters.updateOne(
+      filter,
+      {
+        $max: {
+          sequence,
+        },
+      },
+      {
+        upsert: true,
+      }
+    );
+  } catch (error) {
+    if (error.code !== 11000) {
+      throw error;
     }
 
-    nextNumber++;
+    await counters.updateOne(
+      filter,
+      {
+        $max: {
+          sequence,
+        },
+      }
+    );
   }
 };
 
 // =====================================================
-// GENERATE BILL
+// REMEMBER EXISTING BILL NUMBER
+// PREVENT NUMBER REUSE AFTER DELETE
 // =====================================================
-const generateBill = async (req, res) => {
-  try {
-    const {
-      customerName,
-      customerEmail,
-      customerPhone,
-      customerGst,
-      customerGSTIN,
 
-      customer,
+const rememberBillNumber = async (
+  invoiceType,
+  billNumber
+) => {
+  const match = String(
+    billNumber || ""
+  ).match(/^VRAJ-(\d{4})-(\d+)$/);
 
-      customerAddress,
-      customerBillingAddress,
-      customerShippingAddress,
-      billingAddress,
-      shippingAddress,
+  if (!match) {
+    return;
+  }
 
-      customerCity,
-      city,
+  const year = match[1];
 
-      customerState,
-      state,
+  const number = Number(match[2]);
 
-      customerStateCode,
-      stateCode,
+  if (
+    !Number.isSafeInteger(number) ||
+    number <= 0
+  ) {
+    return;
+  }
 
-      customerPincode,
-      pincode,
+  await updateCounterMaximum(
+    invoiceType,
+    year,
+    number
+  );
+};
 
-      placeOfSupply,
-      placeOfSupplyState,
-      placeOfSupplyStateCode,
+// =====================================================
+// PREVIEW NEXT BILL NUMBER
+// =====================================================
 
-      items,
-      paymentStatus,
+const previewNextBillNumber = async (
+  invoiceType
+) => {
+  await verifyBillIndex();
 
-      // =================================================
-      // INVOICE TYPE
-      // =================================================
+  const year = getCurrentYear();
+
+  const highestNumber =
+    await getHighestBillNumber(
       invoiceType,
-    } = req.body;
+      year
+    );
 
-    // =====================================================
-    // VALIDATION
-    // =====================================================
-    if (!items || !Array.isArray(items) || items.length === 0) {
+  const counter =
+    await getCounterCollection().findOne({
+      _id: getCounterId(invoiceType, year),
+    });
+
+  const nextNumber =
+    Math.max(
+      highestNumber,
+      counter?.sequence || 0
+    ) + 1;
+
+  return formatBillNumber(
+    year,
+    nextNumber
+  );
+};
+
+// =====================================================
+// GENERATE UNIQUE BILL NUMBER
+// =====================================================
+
+const reserveNextBillNumber = async (
+  invoiceType
+) => {
+  await verifyBillIndex();
+
+  const year = getCurrentYear();
+
+  const highestNumber =
+    await getHighestBillNumber(
+      invoiceType,
+      year
+    );
+
+  await updateCounterMaximum(
+    invoiceType,
+    year,
+    highestNumber
+  );
+
+  const counter =
+    await getCounterCollection().findOneAndUpdate(
+      {
+        _id: getCounterId(
+          invoiceType,
+          year
+        ),
+      },
+      {
+        $inc: {
+          sequence: 1,
+        },
+      },
+      {
+        returnDocument: "after",
+        includeResultMetadata: false,
+      }
+    );
+
+  return formatBillNumber(
+    year,
+    counter.sequence
+  );
+};
+
+// =====================================================
+// GET NEXT BILL NUMBER API
+// =====================================================
+
+const getNextBillNumber = async (
+  req,
+  res
+) => {
+  try {
+    const invoiceType = String(
+      req.query.invoiceType ||
+      "GST Invoice"
+    ).trim();
+
+    if (!isValidInvoiceType(invoiceType)) {
       return res.status(400).json({
         success: false,
-        message: "At least one item is required.",
+        message: "Invalid invoice type.",
       });
     }
 
-    // =====================================================
-    // INVOICE TYPE
-    // =====================================================
-    const normalizedInvoiceType = String(
-      invoiceType || "GST Invoice"
-    ).trim();
+    const billNumber =
+      await previewNextBillNumber(
+        invoiceType
+      );
 
-    const isGSTInvoice =
-      normalizedInvoiceType === "GST Invoice";
+    return res.status(200).json({
+      success: true,
+      invoiceType,
+      billNumber,
+    });
+  } catch (error) {
+    console.error(
+      "GET NEXT BILL NUMBER ERROR:",
+      error
+    );
 
-    // =====================================================
-    // CUSTOMER DATA
-    // =====================================================
-    const customerData = customer || {};
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
 
-    const finalCustomerName =
-      customerData.name ||
-      customerName ||
-      "";
+// =====================================================
+// CUSTOMER DETAILS HELPER
+// =====================================================
 
-    const finalCustomerEmail =
-      customerData.email ||
-      customerEmail ||
-      "";
+const prepareCustomer = (
+  data,
+  existingBill = {}
+) => {
+  const customer = data.customer || {};
 
-    const finalCustomerPhone =
-      customerData.phone ||
-      customerPhone ||
-      "";
+  const finalCustomerName =
+    customer.name ??
+    data.customerName ??
+    existingBill.customerName ??
+    "";
 
-    const finalCustomerGstin =
-      customerData.gstin ||
-      customerGSTIN ||
-      customerGst ||
-      "";
+  const finalCustomerEmail =
+    customer.email ??
+    data.customerEmail ??
+    existingBill.customerEmail ??
+    "";
 
-    const finalBillingAddress =
-      customerData.billingAddress ||
-      customerData.address ||
-      customerAddress ||
-      customerBillingAddress ||
-      billingAddress ||
-      "";
+  const finalCustomerPhone =
+    customer.phone ??
+    data.customerPhone ??
+    existingBill.customerPhone ??
+    "";
 
-    const finalShippingAddress =
-      customerData.shippingAddress ||
-      customerShippingAddress ||
-      shippingAddress ||
-      finalBillingAddress ||
-      "";
+  const finalCustomerGstin =
+    customer.gstin ??
+    data.customerGSTIN ??
+    data.customerGst ??
+    existingBill.customerGSTIN ??
+    existingBill.customerGst ??
+    "";
 
-    const finalCity =
-      customerData.city ||
-      customerCity ||
-      city ||
-      "";
+  const finalBillingAddress =
+    customer.billingAddress ??
+    customer.address ??
+    data.customerBillingAddress ??
+    data.billingAddress ??
+    data.customerAddress ??
+    existingBill.customerBillingAddress ??
+    existingBill.billingAddress ??
+    existingBill.customerAddress ??
+    "";
 
-    const finalState =
-      customerData.state ||
-      customerState ||
-      state ||
-      "";
+  const finalShippingAddress =
+    customer.shippingAddress ??
+    data.customerShippingAddress ??
+    data.shippingAddress ??
+    existingBill.customerShippingAddress ??
+    existingBill.shippingAddress ??
+    finalBillingAddress;
 
-    const finalStateCode =
-      customerData.stateCode ||
-      customerStateCode ||
-      stateCode ||
-      "";
+  const finalCity =
+    customer.city ??
+    data.customerCity ??
+    data.city ??
+    existingBill.customerCity ??
+    existingBill.city ??
+    "";
 
-    const finalPincode =
-      customerData.pincode ||
-      customerPincode ||
-      pincode ||
-      "";
+  const finalState =
+    customer.state ??
+    data.customerState ??
+    data.state ??
+    existingBill.customerState ??
+    existingBill.state ??
+    "";
 
-    // =====================================================
+  const finalStateCode =
+    customer.stateCode ??
+    data.customerStateCode ??
+    data.stateCode ??
+    existingBill.customerStateCode ??
+    existingBill.stateCode ??
+    "";
+
+  const finalPincode =
+    customer.pincode ??
+    data.customerPincode ??
+    data.pincode ??
+    existingBill.customerPincode ??
+    existingBill.pincode ??
+    "";
+
+  let finalPlaceOfSupply =
+    data.placeOfSupply ??
+    existingBill.placeOfSupply ??
+    "";
+
+  if (!finalPlaceOfSupply && finalState) {
+    finalPlaceOfSupply = finalStateCode
+      ? `${finalState} (${finalStateCode})`
+      : finalState;
+  }
+
+  return {
+    customerName: finalCustomerName,
+
+    customerEmail: finalCustomerEmail,
+
+    customerPhone: finalCustomerPhone,
+
+    customerGst: finalCustomerGstin,
+
+    customerGSTIN: finalCustomerGstin,
+
+    // ===============================================
+    // CUSTOMER OBJECT
+    // ===============================================
+
+    customer: {
+      name: finalCustomerName,
+
+      email: finalCustomerEmail,
+
+      phone: finalCustomerPhone,
+
+      gstin: finalCustomerGstin,
+
+      billingAddress: finalBillingAddress,
+
+      shippingAddress: finalShippingAddress,
+
+      city: finalCity,
+
+      state: finalState,
+
+      stateCode: finalStateCode,
+
+      pincode: finalPincode,
+    },
+
+    // ===============================================
+    // ADDRESS COMPATIBILITY FIELDS
+    // ===============================================
+
+    customerAddress: finalBillingAddress,
+
+    customerBillingAddress:
+      finalBillingAddress,
+
+    billingAddress: finalBillingAddress,
+
+    customerShippingAddress:
+      finalShippingAddress,
+
+    shippingAddress: finalShippingAddress,
+
+    // ===============================================
+    // LOCATION
+    // ===============================================
+
+    customerCity: finalCity,
+
+    city: finalCity,
+
+    customerState: finalState,
+
+    state: finalState,
+
+    customerStateCode: finalStateCode,
+
+    stateCode: finalStateCode,
+
+    customerPincode: finalPincode,
+
+    pincode: finalPincode,
+
+    // ===============================================
     // PLACE OF SUPPLY
-    // =====================================================
-    let finalPlaceOfSupply =
-      placeOfSupply || "";
+    // ===============================================
 
-    if (!finalPlaceOfSupply && finalState) {
-      finalPlaceOfSupply = finalStateCode
-        ? `${finalState} (${finalStateCode})`
-        : finalState;
-    }
+    placeOfSupply: finalPlaceOfSupply,
 
-    const finalPlaceOfSupplyState =
-      placeOfSupplyState ||
-      finalState ||
-      "";
+    placeOfSupplyState:
+      data.placeOfSupplyState ??
+      existingBill.placeOfSupplyState ??
+      finalState,
 
-    const finalPlaceOfSupplyStateCode =
-      placeOfSupplyStateCode ||
-      finalStateCode ||
-      "";
+    placeOfSupplyStateCode:
+      data.placeOfSupplyStateCode ??
+      existingBill.placeOfSupplyStateCode ??
+      finalStateCode,
+  };
+};
 
-    // =====================================================
-    // CALCULATE ITEMS
-    // =====================================================
-    let subTotal = 0;
-    let totalTax = 0;
+// =====================================================
+// BILL CALCULATION HELPER
+// =====================================================
 
-    const formattedItems = items.map((item) => {
+const calculateBill = (
+  items,
+  invoiceType
+) => {
+  let subTotal = 0;
+
+  let totalTax = 0;
+
+  // =================================================
+  // GST RATE
+  // GST Invoice     = 5%
+  // Non-GST Invoice = 0%
+  // Without GST     = 0%
+  // =================================================
+
+  const gstRate =
+    invoiceType === "GST Invoice"
+      ? 5
+      : 0;
+
+  const formattedItems = items.map(
+    (item) => {
       const quantity = Math.max(
         Number(item.quantity) || 0,
         0
@@ -221,14 +554,6 @@ const generateBill = async (req, res) => {
         Number(item.price) || 0,
         0
       );
-
-      // =================================================
-      // GST LOGIC
-      // GST Invoice = 5%
-      // Non-GST Invoice = 0%
-      // Without GST = 0%
-      // =================================================
-      const gstRate = isGSTInvoice ? 5 : 0;
 
       const taxableAmount =
         quantity * price;
@@ -240,6 +565,7 @@ const generateBill = async (req, res) => {
         taxableAmount + taxAmount;
 
       subTotal += taxableAmount;
+
       totalTax += taxAmount;
 
       return {
@@ -260,7 +586,9 @@ const generateBill = async (req, res) => {
           "7326",
 
         quantity,
+
         price,
+
         gstRate,
 
         taxableAmount: Number(
@@ -275,252 +603,180 @@ const generateBill = async (req, res) => {
           totalAmount.toFixed(2)
         ),
       };
-    });
+    }
+  );
 
-    // =====================================================
-    // ROUND TOTALS
-    // =====================================================
-    subTotal = Number(
-      subTotal.toFixed(2)
+  subTotal = Number(
+    subTotal.toFixed(2)
+  );
+
+  totalTax = Number(
+    totalTax.toFixed(2)
+  );
+
+  const grandTotal = Number(
+    (subTotal + totalTax).toFixed(2)
+  );
+
+  return {
+    items: formattedItems,
+
+    subTotal,
+
+    totalTax,
+
+    grandTotal,
+
+    summary: {
+      subTotal,
+
+      totalTax,
+
+      grandTotal,
+
+      totalAmountBeforeTax: subTotal,
+
+      totalAmountAfterTax: grandTotal,
+    },
+  };
+};
+
+// =====================================================
+// GENERATE BILL
+// =====================================================
+
+const generateBill = async (
+  req,
+  res
+) => {
+  try {
+    const data = req.body;
+
+    const invoiceType = String(
+      data.invoiceType ||
+      "GST Invoice"
+    ).trim();
+
+    // =================================================
+    // VALIDATE INVOICE TYPE
+    // =================================================
+
+    if (!isValidInvoiceType(invoiceType)) {
+      return res.status(400).json({
+        success: false,
+
+        message:
+          "Invalid invoice type.",
+      });
+    }
+
+    // =================================================
+    // VALIDATE ITEMS
+    // =================================================
+
+    if (
+      !Array.isArray(data.items) ||
+      data.items.length === 0
+    ) {
+      return res.status(400).json({
+        success: false,
+
+        message:
+          "At least one item is required.",
+      });
+    }
+
+    // =================================================
+    // CUSTOMER DETAILS
+    // =================================================
+
+    const customerDetails =
+      prepareCustomer(data);
+
+    // =================================================
+    // BILL CALCULATIONS
+    // =================================================
+
+    const billDetails = calculateBill(
+      data.items,
+      invoiceType
     );
 
-    totalTax = Number(
-      totalTax.toFixed(2)
-    );
-
-    const grandTotal = Number(
-      (subTotal + totalTax).toFixed(2)
-    );
-
-    // =====================================================
+    // =================================================
     // CREATE BILL WITH DUPLICATE PROTECTION
-    // =====================================================
+    // =================================================
 
     let newBill = null;
-    let lastError = null;
 
-    // Maximum 5 attempts
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (
+      let attempt = 0;
+      attempt < 5;
+      attempt++
+    ) {
       try {
-        // Every attempt gets a fresh unique number
         const billNumber =
-          await getNextBillNumber();
+          await reserveNextBillNumber(
+            invoiceType
+          );
 
         newBill = await Bill.create({
           billNumber,
 
-          // =================================================
-          // INVOICE TYPE
-          // =================================================
-          invoiceType:
-            normalizedInvoiceType,
+          invoiceType,
 
-          // ===================================================
-          // OLD CUSTOMER FIELDS
-          // ===================================================
-          customerName:
-            finalCustomerName,
+          ...customerDetails,
 
-          customerEmail:
-            finalCustomerEmail,
+          ...billDetails,
 
-          customerPhone:
-            finalCustomerPhone,
-
-          customerGst:
-            finalCustomerGstin,
-
-          customerGSTIN:
-            finalCustomerGstin,
-
-          // ===================================================
-          // CUSTOMER OBJECT
-          // ===================================================
-          customer: {
-            name:
-              finalCustomerName,
-
-            email:
-              finalCustomerEmail,
-
-            phone:
-              finalCustomerPhone,
-
-            gstin:
-              finalCustomerGstin,
-
-            billingAddress:
-              finalBillingAddress,
-
-            shippingAddress:
-              finalShippingAddress,
-
-            city:
-              finalCity,
-
-            state:
-              finalState,
-
-            stateCode:
-              finalStateCode,
-
-            pincode:
-              finalPincode,
-          },
-
-          // ===================================================
-          // FLAT CUSTOMER FIELDS
-          // ===================================================
-          customerAddress:
-            finalBillingAddress,
-
-          customerBillingAddress:
-            finalBillingAddress,
-
-          billingAddress:
-            finalBillingAddress,
-
-          customerShippingAddress:
-            finalShippingAddress,
-
-          shippingAddress:
-            finalShippingAddress,
-
-          customerCity:
-            finalCity,
-
-          city:
-            finalCity,
-
-          customerState:
-            finalState,
-
-          state:
-            finalState,
-
-          customerStateCode:
-            finalStateCode,
-
-          stateCode:
-            finalStateCode,
-
-          customerPincode:
-            finalPincode,
-
-          pincode:
-            finalPincode,
-
-          // ===================================================
-          // PLACE OF SUPPLY
-          // ===================================================
-          placeOfSupply:
-            finalPlaceOfSupply,
-
-          placeOfSupplyState:
-            finalPlaceOfSupplyState,
-
-          placeOfSupplyStateCode:
-            finalPlaceOfSupplyStateCode,
-
-          // ===================================================
-          // ITEMS
-          // ===================================================
-          items:
-            formattedItems,
-
-          // ===================================================
-          // TOTALS
-          // ===================================================
-          subTotal,
-
-          totalTax,
-
-          grandTotal,
-
-          // ===================================================
-          // SUMMARY
-          // ===================================================
-          summary: {
-            subTotal,
-
-            totalTax,
-
-            grandTotal,
-
-            totalAmountBeforeTax:
-              subTotal,
-
-            totalAmountAfterTax:
-              grandTotal,
-          },
-
-          // ===================================================
-          // PAYMENT STATUS
-          // ===================================================
           paymentStatus:
-            paymentStatus || "Pending",
+            data.paymentStatus ||
+            "Pending",
 
-          // ===================================================
-          // USER
-          // ===================================================
           createdBy:
             req.user._id,
         });
 
-        // Successfully created
         break;
       } catch (error) {
-        lastError = error;
-
-        // MongoDB duplicate key error
         if (
-          error &&
           error.code === 11000 &&
-          error.keyPattern &&
-          error.keyPattern.billNumber
+          error.keyPattern?.billNumber
         ) {
           console.log(
-            "Duplicate bill number detected. Retrying..."
+            "Duplicate number detected. Retrying..."
           );
 
           continue;
         }
 
-        // Any other error
         throw error;
       }
     }
 
-    // =====================================================
-    // IF BILL STILL NOT CREATED
-    // =====================================================
-    if (!newBill) {
-      console.error(
-        "BILL CREATION FAILED AFTER RETRIES:",
-        lastError
-      );
+    // =================================================
+    // FAILED TO GENERATE BILL
+    // =================================================
 
-      return res.status(500).json({
+    if (!newBill) {
+      return res.status(409).json({
         success: false,
+
         message:
-          "Unable to generate a unique bill number. Please try again.",
-        error:
-          lastError?.message ||
-          "Unknown error",
+          "Unable to generate unique bill number. Please try again.",
       });
     }
 
-    // =====================================================
-    // SUCCESS
-    // =====================================================
+    // =================================================
+    // SUCCESS RESPONSE
+    // =================================================
+
     return res.status(201).json({
       success: true,
 
       message:
         "Bill generated successfully!",
 
-      bill:
-        newBill,
+      bill: newBill,
     });
   } catch (error) {
     console.error(
@@ -528,18 +784,33 @@ const generateBill = async (req, res) => {
       error
     );
 
-    // =====================================================
-    // DUPLICATE KEY SAFETY
-    // =====================================================
     if (
-      error &&
-      error.code === 11000
+      error.code ===
+      "BILL_INDEX_MIGRATION_REQUIRED"
     ) {
+      return res.status(503).json({
+        success: false,
+
+        message: error.message,
+      });
+    }
+
+    if (error.code === 11000) {
       return res.status(409).json({
         success: false,
 
         message:
-          "Duplicate bill number detected. Please generate the bill again.",
+          "Duplicate invoice number detected.",
+      });
+    }
+
+    if (
+      error.name === "ValidationError"
+    ) {
+      return res.status(400).json({
+        success: false,
+
+        message: error.message,
       });
     }
 
@@ -549,8 +820,7 @@ const generateBill = async (req, res) => {
       message:
         "Failed to generate bill",
 
-      error:
-        error.message,
+      error: error.message,
     });
   }
 };
@@ -558,18 +828,49 @@ const generateBill = async (req, res) => {
 // =====================================================
 // GET ALL BILLS
 // =====================================================
-const getAllBills = async (req, res) => {
+
+const getAllBills = async (
+  req,
+  res
+) => {
   try {
-    const bills = await Bill.find()
-      .sort({
-        createdAt: -1,
-      });
+    const filter = {};
+
+    // =================================================
+    // OPTIONAL INVOICE TYPE FILTER
+    // =================================================
+
+    if (
+      req.query.invoiceType &&
+      req.query.invoiceType !== "All"
+    ) {
+      if (
+        !isValidInvoiceType(
+          req.query.invoiceType
+        )
+      ) {
+        return res.status(400).json({
+          success: false,
+
+          message:
+            "Invalid invoice type.",
+        });
+      }
+
+      filter.invoiceType =
+        req.query.invoiceType;
+    }
+
+    const bills = await Bill.find(
+      filter
+    ).sort({
+      createdAt: -1,
+    });
 
     return res.status(200).json({
       success: true,
 
-      count:
-        bills.length,
+      count: bills.length,
 
       bills,
     });
@@ -585,28 +886,30 @@ const getAllBills = async (req, res) => {
       message:
         "Failed to fetch bills",
 
-      error:
-        error.message,
+      error: error.message,
     });
   }
 };
 
 // =====================================================
-// GET SINGLE BILL
+// GET BILL BY ID
 // =====================================================
-const getBillById = async (req, res) => {
+
+const getBillById = async (
+  req,
+  res
+) => {
   try {
-    const bill =
-      await Bill.findById(
-        req.params.id
-      );
+    const bill = await Bill.findById(
+      req.params.id
+    );
 
     if (!bill) {
       return res.status(404).json({
         success: false,
 
         message:
-          "Bill not found",
+          "Bill not found.",
       });
     }
 
@@ -627,8 +930,7 @@ const getBillById = async (req, res) => {
       message:
         "Failed to fetch bill",
 
-      error:
-        error.message,
+      error: error.message,
     });
   }
 };
@@ -636,33 +938,65 @@ const getBillById = async (req, res) => {
 // =====================================================
 // UPDATE BILL
 // =====================================================
-const updateBill = async (req, res) => {
-  try {
-    const { id } =
-      req.params;
 
-    // ===================================================
-    // FIND BILL
-    // ===================================================
-    const bill =
-      await Bill.findById(id);
+const updateBill = async (
+  req,
+  res
+) => {
+  try {
+    const { id } = req.params;
+
+    const data = req.body;
+
+    const bill = await Bill.findById(id);
 
     if (!bill) {
       return res.status(404).json({
         success: false,
 
         message:
-          "Bill not found",
+          "Bill not found.",
       });
     }
 
-    const data =
-      req.body;
+    // =================================================
+    // OLD AND NEW INVOICE TYPE
+    // =================================================
 
-    // ===================================================
-    // UPDATE INVOICE NUMBER
-    // ===================================================
-    const requestedInvoiceNumber = String(
+    const oldInvoiceType =
+      bill.invoiceType ||
+      "GST Invoice";
+
+    const invoiceType = String(
+      data.invoiceType ??
+      oldInvoiceType
+    ).trim();
+
+    if (!isValidInvoiceType(invoiceType)) {
+      return res.status(400).json({
+        success: false,
+
+        message:
+          "Invalid invoice type.",
+      });
+    }
+
+    await verifyBillIndex();
+
+    // =================================================
+    // PRESERVE OLD SERIES COUNTER
+    // =================================================
+
+    await rememberBillNumber(
+      oldInvoiceType,
+      bill.billNumber
+    );
+
+    // =================================================
+    // UPDATE BILL NUMBER
+    // =================================================
+
+    let requestedBillNumber = String(
       data.billNumber ??
       data.invoiceNumber ??
       data.invoiceNo ??
@@ -670,444 +1004,138 @@ const updateBill = async (req, res) => {
       ""
     ).trim();
 
-    if (!requestedInvoiceNumber) {
+    // =================================================
+    // IF INVOICE TYPE CHANGES, ASSIGN NEW SERIES NUMBER
+    // =================================================
+
+    if (invoiceType !== oldInvoiceType) {
+      requestedBillNumber =
+        await reserveNextBillNumber(
+          invoiceType
+        );
+    }
+
+    if (!requestedBillNumber) {
       return res.status(400).json({
         success: false,
-        message: "Invoice Number is required.",
+
+        message:
+          "Invoice Number is required.",
       });
     }
 
-    // Prevent duplicate invoice numbers
-    const duplicateBill = await Bill.findOne({
-      billNumber: requestedInvoiceNumber,
-      _id: { $ne: bill._id },
-    })
-      .select("_id")
-      .lean();
+    // =================================================
+    // CHECK DUPLICATE WITHIN SAME INVOICE TYPE
+    // =================================================
+
+    const duplicateBill = await Bill.exists({
+      invoiceType,
+
+      billNumber: requestedBillNumber,
+
+      _id: {
+        $ne: bill._id,
+      },
+    });
 
     if (duplicateBill) {
       return res.status(409).json({
         success: false,
-        message: "This Invoice Number is already in use.",
+
+        message:
+          "This invoice number already exists for this invoice type.",
       });
     }
 
-    // Update MongoDB document before bill.save()
-    bill.billNumber = requestedInvoiceNumber;
+    // =================================================
+    // UPDATE INVOICE DETAILS
+    // =================================================
 
-    // ===================================================
-    // INVOICE TYPE
-    // ===================================================
-    const normalizedInvoiceType = String(
-      data.invoiceType ??
-      bill.invoiceType ??
-      "GST Invoice"
-    ).trim();
+    bill.billNumber = requestedBillNumber;
 
-    const isGSTInvoice =
-      normalizedInvoiceType === "GST Invoice";
+    bill.invoiceType = invoiceType;
 
-    bill.invoiceType =
-      normalizedInvoiceType;
+    await rememberBillNumber(
+      invoiceType,
+      requestedBillNumber
+    );
 
-    // ===================================================
-    // CUSTOMER DATA
-    // ===================================================
-    const customerData =
-      data.customer || {};
+    // =================================================
+    // UPDATE CUSTOMER DETAILS
+    // =================================================
 
-    const finalCustomerName =
-      customerData.name ??
-      data.customerName ??
-      bill.customerName ??
-      "";
+    const customerDetails =
+      prepareCustomer(
+        data,
+        bill
+      );
 
-    const finalCustomerEmail =
-      customerData.email ??
-      data.customerEmail ??
-      bill.customerEmail ??
-      "";
+    Object.assign(
+      bill,
+      customerDetails
+    );
 
-    const finalCustomerPhone =
-      customerData.phone ??
-      data.customerPhone ??
-      bill.customerPhone ??
-      "";
-
-    const finalCustomerGstin =
-      customerData.gstin ??
-      data.customerGSTIN ??
-      data.customerGst ??
-      bill.customerGSTIN ??
-      bill.customerGst ??
-      "";
-
-    const finalBillingAddress =
-      customerData.billingAddress ??
-      data.customerBillingAddress ??
-      data.billingAddress ??
-      data.customerAddress ??
-      bill.customerBillingAddress ??
-      bill.billingAddress ??
-      bill.customerAddress ??
-      "";
-
-    const finalShippingAddress =
-      customerData.shippingAddress ??
-      data.customerShippingAddress ??
-      data.shippingAddress ??
-      bill.customerShippingAddress ??
-      bill.shippingAddress ??
-      finalBillingAddress;
-
-    const finalCity =
-      customerData.city ??
-      data.customerCity ??
-      data.city ??
-      bill.customerCity ??
-      bill.city ??
-      "";
-
-    const finalState =
-      customerData.state ??
-      data.customerState ??
-      data.state ??
-      bill.customerState ??
-      bill.state ??
-      "";
-
-    const finalStateCode =
-      customerData.stateCode ??
-      data.customerStateCode ??
-      data.stateCode ??
-      bill.customerStateCode ??
-      bill.stateCode ??
-      "";
-
-    const finalPincode =
-      customerData.pincode ??
-      data.customerPincode ??
-      data.pincode ??
-      bill.customerPincode ??
-      bill.pincode ??
-      "";
-
-    // ===================================================
-    // PLACE OF SUPPLY
-    // ===================================================
-    let finalPlaceOfSupply =
-      data.placeOfSupply ??
-      bill.placeOfSupply ??
-      "";
+    // =================================================
+    // UPDATE ITEMS AND GST
+    // =================================================
 
     if (
-      !finalPlaceOfSupply &&
-      finalState
-    ) {
-      finalPlaceOfSupply =
-        finalStateCode
-          ? `${finalState} (${finalStateCode})`
-          : finalState;
-    }
-
-    const finalPlaceOfSupplyState =
-      data.placeOfSupplyState ??
-      bill.placeOfSupplyState ??
-      finalState;
-
-    const finalPlaceOfSupplyStateCode =
-      data.placeOfSupplyStateCode ??
-      bill.placeOfSupplyStateCode ??
-      finalStateCode;
-
-    // ===================================================
-    // UPDATE CUSTOMER
-    // ===================================================
-    bill.customerName =
-      finalCustomerName;
-
-    bill.customerEmail =
-      finalCustomerEmail;
-
-    bill.customerPhone =
-      finalCustomerPhone;
-
-    bill.customerGst =
-      finalCustomerGstin;
-
-    bill.customerGSTIN =
-      finalCustomerGstin;
-
-    bill.customer = {
-      name:
-        finalCustomerName,
-
-      email:
-        finalCustomerEmail,
-
-      phone:
-        finalCustomerPhone,
-
-      gstin:
-        finalCustomerGstin,
-
-      billingAddress:
-        finalBillingAddress,
-
-      shippingAddress:
-        finalShippingAddress,
-
-      city:
-        finalCity,
-
-      state:
-        finalState,
-
-      stateCode:
-        finalStateCode,
-
-      pincode:
-        finalPincode,
-    };
-
-    // ===================================================
-    // UPDATE FLAT ADDRESS FIELDS
-    // ===================================================
-    bill.customerAddress =
-      finalBillingAddress;
-
-    bill.customerBillingAddress =
-      finalBillingAddress;
-
-    bill.billingAddress =
-      finalBillingAddress;
-
-    bill.customerShippingAddress =
-      finalShippingAddress;
-
-    bill.shippingAddress =
-      finalShippingAddress;
-
-    bill.customerCity =
-      finalCity;
-
-    bill.city =
-      finalCity;
-
-    bill.customerState =
-      finalState;
-
-    bill.state =
-      finalState;
-
-    bill.customerStateCode =
-      finalStateCode;
-
-    bill.stateCode =
-      finalStateCode;
-
-    bill.customerPincode =
-      finalPincode;
-
-    bill.pincode =
-      finalPincode;
-
-    // ===================================================
-    // PLACE OF SUPPLY
-    // ===================================================
-    bill.placeOfSupply =
-      finalPlaceOfSupply;
-
-    bill.placeOfSupplyState =
-      finalPlaceOfSupplyState;
-
-    bill.placeOfSupplyStateCode =
-      finalPlaceOfSupplyStateCode;
-
-    // ===================================================
-    // UPDATE ITEMS + CALCULATE TOTALS
-    // ===================================================
-    if (
-      data.items &&
-      Array.isArray(data.items)
-    ) {
-      if (
+      data.items !== undefined &&
+      (
+        !Array.isArray(data.items) ||
         data.items.length === 0
-      ) {
-        return res.status(400).json({
-          success: false,
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
 
-          message:
-            "At least one item is required.",
-        });
-      }
-
-      let subTotal = 0;
-      let totalTax = 0;
-
-      const formattedItems =
-        data.items.map((item) => {
-          const quantity =
-            Math.max(
-              Number(
-                item.quantity
-              ) || 0,
-              0
-            );
-
-          const price =
-            Math.max(
-              Number(
-                item.price
-              ) || 0,
-              0
-            );
-
-          // =================================================
-          // GST LOGIC
-          // GST Invoice = 5%
-          // Non-GST Invoice = 0%
-          // Without GST = 0%
-          // =================================================
-          const gstRate =
-            isGSTInvoice ? 5 : 0;
-
-          const taxableAmount =
-            quantity * price;
-
-          const taxAmount =
-            (taxableAmount *
-              gstRate) /
-            100;
-
-          const totalAmount =
-            taxableAmount +
-            taxAmount;
-
-          subTotal +=
-            taxableAmount;
-
-          totalTax +=
-            taxAmount;
-
-          return {
-            productId:
-              item.productId ||
-              item.productID ||
-              item.id ||
-              "",
-
-            productName:
-              item.productName ||
-              item.name ||
-              "",
-
-            hsnCode:
-              item.hsnCode ||
-              item.hsn ||
-              "7326",
-
-            quantity,
-
-            price,
-
-            gstRate,
-
-            taxableAmount:
-              Number(
-                taxableAmount.toFixed(
-                  2
-                )
-              ),
-
-            taxAmount:
-              Number(
-                taxAmount.toFixed(
-                  2
-                )
-              ),
-
-            totalAmount:
-              Number(
-                totalAmount.toFixed(
-                  2
-                )
-              ),
-          };
-        });
-
-      subTotal =
-        Number(
-          subTotal.toFixed(2)
-        );
-
-      totalTax =
-        Number(
-          totalTax.toFixed(2)
-        );
-
-      const grandTotal =
-        Number(
-          (
-            subTotal +
-            totalTax
-          ).toFixed(2)
-        );
-
-      bill.items =
-        formattedItems;
-
-      bill.subTotal =
-        subTotal;
-
-      bill.totalTax =
-        totalTax;
-
-      bill.grandTotal =
-        grandTotal;
-
-      bill.summary = {
-        subTotal,
-
-        totalTax,
-
-        grandTotal,
-
-        totalAmountBeforeTax:
-          subTotal,
-
-        totalAmountAfterTax:
-          grandTotal,
-      };
+        message:
+          "At least one item is required.",
+      });
     }
 
-    // ===================================================
-    // PAYMENT STATUS
-    // ===================================================
     if (
-      data.paymentStatus
+      Array.isArray(data.items) ||
+      invoiceType !== oldInvoiceType
     ) {
+      const items =
+        data.items || bill.items;
+
+      const billDetails =
+        calculateBill(
+          items,
+          invoiceType
+        );
+
+      Object.assign(
+        bill,
+        billDetails
+      );
+    }
+
+    // =================================================
+    // UPDATE PAYMENT STATUS
+    // =================================================
+
+    if (data.paymentStatus) {
       bill.paymentStatus =
         data.paymentStatus;
     }
 
-    // ===================================================
-    // SAVE
-    // ===================================================
+    // =================================================
+    // SAVE UPDATED BILL
+    // =================================================
+
     const updatedBill =
       await bill.save();
 
-    // ===================================================
-    // SUCCESS
-    // ===================================================
     return res.status(200).json({
       success: true,
 
       message:
         "Bill updated successfully!",
 
-      bill:
-        updatedBill,
+      bill: updatedBill,
     });
   } catch (error) {
     console.error(
@@ -1115,14 +1143,43 @@ const updateBill = async (req, res) => {
       error
     );
 
+    if (
+      error.code ===
+      "BILL_INDEX_MIGRATION_REQUIRED"
+    ) {
+      return res.status(503).json({
+        success: false,
+
+        message: error.message,
+      });
+    }
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Invoice number already exists for this invoice type.",
+      });
+    }
+
+    if (
+      error.name === "ValidationError"
+    ) {
+      return res.status(400).json({
+        success: false,
+
+        message: error.message,
+      });
+    }
+
     return res.status(500).json({
       success: false,
 
       message:
         "Failed to update bill",
 
-      error:
-        error.message,
+      error: error.message,
     });
   }
 };
@@ -1130,22 +1187,47 @@ const updateBill = async (req, res) => {
 // =====================================================
 // DELETE BILL
 // =====================================================
-const deleteBill = async (req, res) => {
-  try {
-    const { id } =
-      req.params;
 
-    const bill =
-      await Bill.findByIdAndDelete(
-        id
-      );
+const deleteBill = async (
+  req,
+  res
+) => {
+  try {
+    const { id } = req.params;
+
+    const bill = await Bill.findById(id);
 
     if (!bill) {
       return res.status(404).json({
         success: false,
 
         message:
-          "Bill not found",
+          "Bill not found.",
+      });
+    }
+
+    // =================================================
+    // REMEMBER BILL NUMBER BEFORE DELETING
+    // =================================================
+
+    await rememberBillNumber(
+      bill.invoiceType || "GST Invoice",
+      bill.billNumber
+    );
+
+    // =================================================
+    // DELETE FROM DATABASE
+    // =================================================
+
+    const deletedBill =
+      await Bill.findByIdAndDelete(id);
+
+    if (!deletedBill) {
+      return res.status(404).json({
+        success: false,
+
+        message:
+          "Bill not found.",
       });
     }
 
@@ -1167,8 +1249,7 @@ const deleteBill = async (req, res) => {
       message:
         "Failed to delete bill",
 
-      error:
-        error.message,
+      error: error.message,
     });
   }
 };
@@ -1176,7 +1257,9 @@ const deleteBill = async (req, res) => {
 // =====================================================
 // EXPORT ALL CONTROLLERS
 // =====================================================
+
 module.exports = {
+  getNextBillNumber,
   generateBill,
   getAllBills,
   getBillById,

@@ -8,17 +8,19 @@ import React, {
 import * as faceapi from "face-api.js";
 
 import api from "../services/api";
+
 import { useAuth } from "../context/AuthContext";
 
 import AttendanceEdit from "../components/AttendanceEdit";
-import MonthlyAttendance from "../components/MonthlyAttendance";
 
+import MonthlyAttendance from "../components/MonthlyAttendance";
+import { createPortal } from "react-dom";
 // =====================================================
-// CONSTANTS
+// COMMON CLASSES
 // =====================================================
 
 const INPUT =
-  "w-full rounded-xl border border-slate-300 bg-white p-3 text-sm outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800";
+  "w-full rounded-xl border border-slate-300 bg-white p-3 text-sm outline-none transition focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
 
 const CARD =
   "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900";
@@ -26,53 +28,142 @@ const CARD =
 const BUTTON =
   "rounded-xl px-4 py-3 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-50";
 
+// =====================================================
+// DATE HELPERS
+// =====================================================
+
 const getToday = () => {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
+  const parts = new Intl.DateTimeFormat(
+    "en-GB",
+    {
+      timeZone: "Asia/Kolkata",
+
+      year: "numeric",
+
+      month: "2-digit",
+
+      day: "2-digit",
+    }
+  ).formatToParts(new Date());
 
   const values = Object.fromEntries(
-    parts.map(({ type, value }) => [type, value])
+    parts.map(({ type, value }) => [
+      type,
+      value,
+    ])
   );
 
   return `${values.year}-${values.month}-${values.day}`;
 };
 
-const EMPTY_EMPLOYEE = {
+// =====================================================
+// EMPTY EMPLOYEE
+// =====================================================
+
+const createEmptyEmployee = () => ({
   employeeCode: "",
+
   name: "",
+
   mobile: "",
+
   designation: "",
+
   department: "",
+
   joiningDate: getToday(),
-};
+
+  dailyWage: "",
+});
 
 // =====================================================
-// TIME FORMAT
+// FORMAT TIME
 // =====================================================
 
 const formatTime = (time) => {
   if (!time) return "—";
 
-  return new Date(time).toLocaleTimeString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
-};
+  return new Date(time).toLocaleTimeString(
+    "en-IN",
+    {
+      timeZone: "Asia/Kolkata",
 
-const formatDuration = (minutes = 0) => {
-  const value = Number(minutes) || 0;
+      hour: "2-digit",
 
-  return `${Math.floor(value / 60)}h ${value % 60}m`;
+      minute: "2-digit",
+
+      hour12: true,
+    }
+  );
 };
 
 // =====================================================
-// FACE MODELS
+// FORMAT DURATION
+// =====================================================
+
+const formatDuration = (minutes = 0) => {
+  const value =
+    Number(minutes) || 0;
+
+  return `${Math.floor(
+    value / 60
+  )}h ${value % 60}m`;
+};
+
+// =====================================================
+// FORMAT MONEY
+// =====================================================
+
+const formatMoney = (amount) =>
+  Number(amount || 0).toLocaleString(
+    "en-IN",
+    {
+      style: "currency",
+
+      currency: "INR",
+
+      minimumFractionDigits: 2,
+
+      maximumFractionDigits: 2,
+    }
+  );
+
+// =====================================================
+// GET CURRENT EMPLOYEE WAGE
+// =====================================================
+
+const getCurrentWage = (employee) => {
+  const rates = [
+    ...(employee.wageRates || []),
+  ]
+    .filter(
+      (rate) =>
+        rate.effectiveDate <= getToday()
+    )
+    .sort((a, b) =>
+      b.effectiveDate.localeCompare(
+        a.effectiveDate
+      )
+    );
+
+  return rates.length
+    ? rates[0].dailyWagePaise / 100
+    : null;
+};
+
+// =====================================================
+// MONEY VALIDATION
+// =====================================================
+
+const isValidAmount = (amount) =>
+  /^\d+(\.\d{1,2})?$/.test(
+    String(amount).trim()
+  ) &&
+  Number(amount) > 0 &&
+  Number(amount) <= 1000000;
+
+// =====================================================
+// FACE MODEL LOADING
 // =====================================================
 
 let modelPromise;
@@ -80,40 +171,25 @@ let modelPromise;
 const loadFaceModels = () => {
   if (!modelPromise) {
     modelPromise = Promise.all([
-      faceapi.nets.tinyFaceDetector.loadFromUri("/models"),
+      faceapi.nets.tinyFaceDetector.loadFromUri(
+        "/models"
+      ),
 
-      faceapi.nets.faceLandmark68Net.loadFromUri("/models"),
+      faceapi.nets.faceLandmark68Net.loadFromUri(
+        "/models"
+      ),
 
-      faceapi.nets.faceRecognitionNet.loadFromUri("/models"),
+      faceapi.nets.faceRecognitionNet.loadFromUri(
+        "/models"
+      ),
     ]).catch((error) => {
       modelPromise = null;
+
       throw error;
     });
   }
 
   return modelPromise;
-};
-
-// =====================================================
-// STATUS COLORS
-// =====================================================
-
-const statusColors = {
-  Present: "bg-emerald-100 text-emerald-700",
-
-  "Half Day": "bg-amber-100 text-amber-700",
-
-  Absent: "bg-red-100 text-red-700",
-
-  Leave: "bg-blue-100 text-blue-700",
-
-  "Punched In": "bg-cyan-100 text-cyan-700",
-
-  "Short Hours": "bg-orange-100 text-orange-700",
-
-  "Missing Punch Out": "bg-purple-100 text-purple-700",
-
-  Pending: "bg-gray-100 text-gray-700",
 };
 
 // =====================================================
@@ -123,46 +199,94 @@ const statusColors = {
 export default function Attendance() {
   const { user } = useAuth();
 
-  const isAdmin = user?.role === "admin";
+  const isAdmin =
+    user?.role === "admin";
 
-  const [tab, setTab] = useState("punch");
+  // ===================================================
+  // STATES
+  // ===================================================
 
-  const [employees, setEmployees] = useState([]);
+  const [tab, setTab] =
+    useState("punch");
 
-  const [records, setRecords] = useState([]);
+  const [employees, setEmployees] =
+    useState([]);
 
-  const [employee, setEmployee] = useState({
-    ...EMPTY_EMPLOYEE,
-  });
+  const [records, setRecords] =
+    useState([]);
 
-  const [date, setDate] = useState(getToday);
+  const [employee, setEmployee] =
+    useState(createEmptyEmployee);
 
-  const [search, setSearch] = useState("");
+  const [date, setDate] =
+    useState(getToday);
 
-  const [filter, setFilter] = useState("All");
-
-  const [selectedEmployee, setSelectedEmployee] =
+  const [search, setSearch] =
     useState("");
 
-  const [manualStatus, setManualStatus] =
-    useState("Leave");
+  const [filter, setFilter] =
+    useState("All");
 
-  const [remark, setRemark] = useState("");
+  const [
+    selectedEmployee,
+    setSelectedEmployee,
+  ] = useState("");
 
-  const [enrollFace, setEnrollFace] = useState(true);
+  const [
+    manualStatus,
+    setManualStatus,
+  ] = useState("Leave");
 
-  const [consent, setConsent] = useState(false);
+  const [remark, setRemark] =
+    useState("");
 
-  const [descriptor, setDescriptor] = useState(null);
+  const [enrollFace, setEnrollFace] =
+    useState(true);
 
-  const [cameraActive, setCameraActive] =
+  const [consent, setConsent] =
     useState(false);
 
-  const [busy, setBusy] = useState(false);
+  const [descriptor, setDescriptor] =
+    useState(null);
 
-  const [message, setMessage] = useState("");
+  const [
+    cameraActive,
+    setCameraActive,
+  ] = useState(false);
 
-  const [error, setError] = useState("");
+  const [busy, setBusy] =
+    useState(false);
+
+  const [recordsLoading, setRecordsLoading] =
+    useState(false);
+
+  // Use one popup for all success, warning and error messages.
+  const [notification, setNotification] = useState(null);
+
+  const notify = (type, value) => {
+    setNotification((previous) => {
+      if (value) {
+        return { type, text: String(value) };
+      }
+
+      return previous?.type === type ? null : previous;
+    });
+  };
+
+  const setMessage = (value) => notify("success", value);
+  const setError = (value) => notify("error", value);
+  const setWarning = (value) => notify("warning", value);
+
+  useEffect(() => {
+    if (!notification) return;
+
+    const timer = setTimeout(
+      () => setNotification(null),
+      notification.type === "error" ? 10000 : 7000
+    );
+
+    return () => clearTimeout(timer);
+  }, [notification]);
 
   const [scanStatus, setScanStatus] =
     useState("Camera is off");
@@ -170,51 +294,152 @@ export default function Attendance() {
   const [lastPunch, setLastPunch] =
     useState(null);
 
-  const [editingRecord, setEditingRecord] =
-    useState(null);
+  const [
+    editingRecord,
+    setEditingRecord,
+  ] = useState(null);
 
-  const videoRef = useRef(null);
+  // ===================================================
+  // PAYMENT MODAL STATES
+  // ===================================================
 
-  const streamRef = useRef(null);
+  const [
+    wageEmployee,
+    setWageEmployee,
+  ] = useState(null);
 
-  const cameraVersion = useRef(0);
+  const [
+    wageForm,
+    setWageForm,
+  ] = useState({
+    dailyWage: "",
 
-  const scanInProgress = useRef(false);
+    effectiveDate: getToday(),
+  });
 
-  const scanArmed = useRef(true);
+  // ===================================================
+  // ADVANCE PAYMENT MODAL STATES
+  // ===================================================
 
-  const emptySince = useRef(null);
+  const [
+    advanceRecord,
+    setAdvanceRecord,
+  ] = useState(null);
+
+  const [editingAdvance, setEditingAdvance] = useState(null);
+
+  const [advanceForm, setAdvanceForm] = useState({
+    amount: "",
+    remark: "",
+    reason: "",
+  });
+
+  // For edits, replace the original transaction amount in the preview.
+  // For a new advance, add the entered amount to the existing total.
+  const oldAdvancePaise = Number(editingAdvance?.amountPaise || 0);
+  const previousAdvancePaise = Number(
+    advanceRecord?.advancePaise ??
+      Math.round(Number(advanceRecord?.advanceAmount || 0) * 100)
+  );
+
+  const enteredAdvancePaise = isValidAmount(advanceForm.amount)
+    ? Math.round(Number(advanceForm.amount) * 100)
+    : oldAdvancePaise;
+
+  const nextAdvancePaise =
+    previousAdvancePaise - oldAdvancePaise + enteredAdvancePaise;
+
+  const earnedPaise = Number(
+    advanceRecord?.earnedPaise ??
+      Math.round(Number(advanceRecord?.earnedAmount || 0) * 100)
+  );
+
+  const nextBalancePaise = earnedPaise - nextAdvancePaise;
+
+  // ===================================================
+  // CAMERA REFERENCES
+  // ===================================================
+
+  const videoRef =
+    useRef(null);
+
+  const streamRef =
+    useRef(null);
+
+  const cameraVersion =
+    useRef(0);
+
+  const scanInProgress =
+    useRef(false);
+
+  const scanArmed =
+    useRef(true);
+
+  const emptySince =
+    useRef(null);
+
+  const recordsRequest =
+    useRef(0);
 
   // ===================================================
   // LOAD EMPLOYEES
   // ===================================================
 
   const loadEmployees = async () => {
-    const { data } = await api.get(
-      "/attendance/employees"
-    );
+    const { data } =
+      await api.get(
+        "/attendance/employees"
+      );
 
-    setEmployees(data.employees || []);
+    setEmployees(
+      data.employees || []
+    );
   };
 
   // ===================================================
-  // LOAD RECORDS
+  // LOAD DAILY ATTENDANCE
   // ===================================================
 
   const loadRecords = async (
     selectedDate = date
   ) => {
-    const { data } = await api.get(
-      "/attendance/records",
-      {
-        params: {
-          date: selectedDate,
-        },
-      }
-    );
+    const requestId =
+      ++recordsRequest.current;
 
-    setRecords(data.records || []);
+    setRecordsLoading(true);
+
+    try {
+      const { data } =
+        await api.get(
+          "/attendance/records",
+          {
+            params: {
+              date: selectedDate,
+            },
+          }
+        );
+
+      if (
+        requestId ===
+        recordsRequest.current
+      ) {
+        setRecords(
+          data.records || []
+        );
+      }
+    } finally {
+      if (
+        requestId ===
+        recordsRequest.current
+      ) {
+        setRecordsLoading(false);
+      }
+    }
   };
+
+  // ===================================================
+  // INITIAL DATA LOAD
+  // ===================================================
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -230,72 +455,89 @@ export default function Attendance() {
   useEffect(() => {
     if (!isAdmin) return;
 
-    let active = true;
+    if (tab === "monthly") return;
+
+    setRecords([]);
 
     const selectedDate =
-      tab === "punch" ? getToday() : date;
+      tab === "punch"
+        ? getToday()
+        : date;
 
-    api
-      .get("/attendance/records", {
-        params: {
-          date: selectedDate,
-        },
-      })
-      .then(({ data }) => {
-        if (active) {
-          setRecords(data.records || []);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setError("Unable to load attendance.");
-        }
-      });
+    let active = true;
+
+    loadRecords(
+      selectedDate
+    ).catch((err) => {
+      if (active) {
+        setError(
+          err.response?.data?.message ||
+            "Unable to load attendance."
+        );
+      }
+    });
 
     return () => {
       active = false;
+
+      recordsRequest.current++;
     };
-  }, [date, isAdmin, tab]);
+  }, [
+    isAdmin,
+    date,
+    tab,
+  ]);
 
   // ===================================================
   // STOP CAMERA
   // ===================================================
 
   const stopCamera = () => {
-    cameraVersion.current += 1;
+    cameraVersion.current++;
 
     if (streamRef.current) {
       streamRef.current
         .getTracks()
-        .forEach((track) => track.stop());
+        .forEach(
+          (track) => track.stop()
+        );
 
       streamRef.current = null;
     }
 
     if (videoRef.current) {
-      videoRef.current.srcObject = null;
+      videoRef.current.srcObject =
+        null;
     }
 
     scanArmed.current = false;
+
     emptySince.current = null;
 
     setCameraActive(false);
-    setScanStatus("Camera is off");
+
+    setScanStatus(
+      "Camera is off"
+    );
   };
 
   useEffect(() => {
-    if (isAdmin) return;
-
-    stopCamera();
+    if (!isAdmin) {
+      stopCamera();
+    }
   }, [isAdmin]);
 
   useEffect(() => {
     return () => {
-      cameraVersion.current += 1;
+      cameraVersion.current++;
+
+      recordsRequest.current++;
 
       streamRef.current
         ?.getTracks()
-        .forEach((track) => track.stop());
+        .forEach(
+          (track) => track.stop()
+        );
     };
   }, []);
 
@@ -304,15 +546,24 @@ export default function Attendance() {
   // ===================================================
 
   const startCamera = async () => {
-    const version = ++cameraVersion.current;
+    const version =
+      ++cameraVersion.current;
 
     try {
       setBusy(true);
-      setError("");
-      setMessage("");
-      setScanStatus("Loading face scanner...");
 
-      if (!navigator.mediaDevices?.getUserMedia) {
+      setError("");
+
+      setMessage("");
+
+      setScanStatus(
+        "Loading face scanner..."
+      );
+
+      if (
+        !navigator.mediaDevices
+          ?.getUserMedia
+      ) {
         throw new Error(
           "Camera requires HTTPS or localhost."
         );
@@ -320,7 +571,10 @@ export default function Attendance() {
 
       await loadFaceModels();
 
-      if (version !== cameraVersion.current) {
+      if (
+        version !==
+        cameraVersion.current
+      ) {
         return;
       }
 
@@ -328,51 +582,72 @@ export default function Attendance() {
         await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: "user",
-            width: { ideal: 640 },
-            height: { ideal: 480 },
+
+            width: {
+              ideal: 640,
+            },
+
+            height: {
+              ideal: 480,
+            },
           },
+
           audio: false,
         });
 
       if (
-        version !== cameraVersion.current ||
+        version !==
+          cameraVersion.current ||
         !videoRef.current
       ) {
         stream
           .getTracks()
-          .forEach((track) => track.stop());
+          .forEach(
+            (track) => track.stop()
+          );
 
         return;
       }
 
       streamRef.current
         ?.getTracks()
-        .forEach((track) => track.stop());
+        .forEach(
+          (track) => track.stop()
+        );
 
       streamRef.current = stream;
 
-      videoRef.current.srcObject = stream;
+      videoRef.current.srcObject =
+        stream;
 
       await videoRef.current.play();
 
-      if (version !== cameraVersion.current) {
+      if (
+        version !==
+        cameraVersion.current
+      ) {
         return;
       }
 
       scanArmed.current = true;
+
       emptySince.current = null;
 
       setCameraActive(true);
 
       setScanStatus(
-        "Camera ready. Stand in front of the camera."
+        "Camera ready. Look at the camera."
       );
     } catch (err) {
-      if (version === cameraVersion.current) {
+      if (
+        version ===
+        cameraVersion.current
+      ) {
         stopCamera();
 
         setError(
-          err.message || "Unable to start camera."
+          err.message ||
+            "Unable to start camera."
         );
       }
     } finally {
@@ -381,21 +656,27 @@ export default function Attendance() {
   };
 
   // ===================================================
-  // DETECT FACES
+  // FACE DETECTION
   // ===================================================
 
   const detectFaces = async () => {
-    const video = videoRef.current;
+    const video =
+      videoRef.current;
 
-    if (!video || video.readyState < 2) {
+    if (
+      !video ||
+      video.readyState < 2
+    ) {
       return [];
     }
 
     return faceapi
       .detectAllFaces(
         video,
+
         new faceapi.TinyFaceDetectorOptions({
           inputSize: 416,
+
           scoreThreshold: 0.5,
         })
       )
@@ -417,9 +698,11 @@ export default function Attendance() {
     }
 
     let active = true;
+
     let timer;
 
-    const version = cameraVersion.current;
+    const version =
+      cameraVersion.current;
 
     const isCurrent = () =>
       active &&
@@ -428,16 +711,20 @@ export default function Attendance() {
     const scanAutomatically = async () => {
       if (!isCurrent()) return;
 
-      if (scanInProgress.current) {
+      if (
+        scanInProgress.current
+      ) {
         timer = setTimeout(
           scanAutomatically,
+
           1000
         );
 
         return;
       }
 
-      scanInProgress.current = true;
+      scanInProgress.current =
+        true;
 
       try {
         if (
@@ -447,24 +734,32 @@ export default function Attendance() {
           return;
         }
 
-        const faces = await detectFaces();
+        const faces =
+          await detectFaces();
 
         if (!isCurrent()) return;
 
-        // No face detected
+        // NO FACE
 
-        if (faces.length === 0) {
-          if (emptySince.current === null) {
-            emptySince.current = Date.now();
+        if (
+          faces.length === 0
+        ) {
+          if (
+            emptySince.current === null
+          ) {
+            emptySince.current =
+              Date.now();
           }
 
-          // Rearm after camera is empty for 3 seconds
+          // Ready after 3 seconds empty camera
 
           if (
-            Date.now() - emptySince.current >=
+            Date.now() -
+              emptySince.current >=
             3000
           ) {
-            scanArmed.current = true;
+            scanArmed.current =
+              true;
 
             setScanStatus(
               "Ready for next employee..."
@@ -474,11 +769,14 @@ export default function Attendance() {
           return;
         }
 
-        emptySince.current = null;
+        emptySince.current =
+          null;
 
-        // Multiple faces
+        // MULTIPLE FACES
 
-        if (faces.length > 1) {
+        if (
+          faces.length > 1
+        ) {
           setScanStatus(
             "Only one employee at a time."
           );
@@ -486,9 +784,11 @@ export default function Attendance() {
           return;
         }
 
-        // Prevent repeated scans
+        // DUPLICATE PROTECTION
 
-        if (!scanArmed.current) {
+        if (
+          !scanArmed.current
+        ) {
           setScanStatus(
             "Scan completed. Please step away."
           );
@@ -496,45 +796,66 @@ export default function Attendance() {
           return;
         }
 
-        scanArmed.current = false;
+        scanArmed.current =
+          false;
 
-        setScanStatus("Verifying employee...");
+        setScanStatus(
+          "Verifying employee..."
+        );
+
         setError("");
+
         setMessage("");
 
-        const faceDescriptor = Array.from(
-          faces[0].descriptor
-        );
+        const faceDescriptor =
+          Array.from(
+            faces[0].descriptor
+          );
 
-        // Automatic punch request
-
-        const { data } = await api.post(
-          "/attendance/auto-punch",
-          {
-            descriptor: faceDescriptor,
-          }
-        );
+        const { data } =
+          await api.post(
+            "/attendance/auto-punch",
+            {
+              descriptor:
+                faceDescriptor,
+            }
+          );
 
         if (!isCurrent()) return;
 
-        setMessage(
-          data.message ||
-            "Attendance processed successfully."
-        );
-
         if (data.recorded) {
+          setMessage(data.message || "Attendance processed.");
           setLastPunch({
-            name: data.employee?.name || "Employee",
+            name:
+              data.employee?.name ||
+              "Employee",
 
             code:
-              data.employee?.employeeCode || "",
+              data.employee?.employeeCode ||
+              "",
 
-            action: data.action,
+            action:
+              data.action,
 
             time:
               data.action === "in"
                 ? data.attendance?.punchIn
                 : data.attendance?.punchOut,
+
+            payment:
+              data.earnedAmount,
+
+            advance:
+              data.advanceAmount,
+
+            balance:
+              data.balanceAmount,
+
+            wageConfigured:
+              data.wageConfigured,
+
+            paymentPending:
+              data.paymentPending,
           });
 
           setScanStatus(
@@ -543,33 +864,49 @@ export default function Attendance() {
               : "Punch Out Successful"
           );
 
-          try {
-            const response = await api.get(
-              "/attendance/records",
-              {
-                params: {
-                  date: getToday(),
-                },
-              }
-            );
+          const requestId =
+            ++recordsRequest.current;
 
-            if (isCurrent()) {
+          try {
+            const response =
+              await api.get(
+                "/attendance/records",
+                {
+                  params: {
+                    date: getToday(),
+                  },
+                }
+              );
+
+            if (
+              isCurrent() &&
+              requestId === recordsRequest.current
+            ) {
               setRecords(
-                response.data.records || []
+                response.data.records ||
+                  []
               );
             }
           } catch {
             if (isCurrent()) {
               setError(
-                "Attendance saved. Please refresh the records."
+                "Attendance saved. Please refresh records."
               );
+            }
+          } finally {
+            if (
+              isCurrent() &&
+              requestId === recordsRequest.current
+            ) {
+              setRecordsLoading(false);
             }
           }
         } else {
-          setScanStatus(
-            data.message ||
-              "Attendance already recorded."
-          );
+          const warning =
+            data.message || "Attendance already recorded.";
+
+          setWarning(warning);
+          setScanStatus(warning);
         }
       } catch (err) {
         if (!isCurrent()) return;
@@ -584,11 +921,13 @@ export default function Attendance() {
           "Verification failed. Step away and try again."
         );
       } finally {
-        scanInProgress.current = false;
+        scanInProgress.current =
+          false;
 
         if (isCurrent()) {
           timer = setTimeout(
             scanAutomatically,
+
             1500
           );
         }
@@ -597,14 +936,20 @@ export default function Attendance() {
 
     timer = setTimeout(
       scanAutomatically,
+
       1000
     );
 
     return () => {
       active = false;
+
       clearTimeout(timer);
     };
-  }, [isAdmin, cameraActive, tab]);
+  }, [
+    isAdmin,
+    cameraActive,
+    tab,
+  ]);
 
   // ===================================================
   // CAPTURE EMPLOYEE FACE
@@ -613,7 +958,9 @@ export default function Attendance() {
   const registerFace = async () => {
     try {
       setBusy(true);
+
       setError("");
+
       setMessage("");
 
       if (!consent) {
@@ -623,34 +970,45 @@ export default function Attendance() {
       }
 
       if (!cameraActive) {
-        throw new Error("Start camera first.");
+        throw new Error(
+          "Start camera first."
+        );
       }
 
       setDescriptor(null);
 
-      const faces = await detectFaces();
+      const faces =
+        await detectFaces();
 
-      if (faces.length === 0) {
+      if (
+        faces.length === 0
+      ) {
         throw new Error(
-          "Face not detected. Look at the camera."
+          "Face not detected. Look at camera."
         );
       }
 
-      if (faces.length > 1) {
+      if (
+        faces.length > 1
+      ) {
         throw new Error(
           "Only one employee should be in the frame."
         );
       }
 
       setDescriptor(
-        Array.from(faces[0].descriptor)
+        Array.from(
+          faces[0].descriptor
+        )
       );
 
       setMessage(
         "Face captured successfully. Save employee details."
       );
     } catch (err) {
-      setError(err.message);
+      setError(
+        err.message
+      );
     } finally {
       setBusy(false);
     }
@@ -660,52 +1018,77 @@ export default function Attendance() {
   // REGISTER EMPLOYEE
   // ===================================================
 
-  const handleRegister = async (e) => {
+  const handleRegister = async (
+    e
+  ) => {
     e.preventDefault();
 
     try {
       setBusy(true);
+
       setError("");
+
       setMessage("");
 
       if (
+        !isValidAmount(
+          employee.dailyWage
+        )
+      ) {
+        throw new Error(
+          "Enter a valid daily payment."
+        );
+      }
+
+      if (
         enrollFace &&
-        (!consent || !descriptor)
+        (
+          !consent ||
+          !descriptor
+        )
       ) {
         throw new Error(
           "Capture employee face with consent first."
         );
       }
 
-      const { data } = await api.post(
-        "/attendance/employees",
-        {
-          ...employee,
+      const { data } =
+        await api.post(
+          "/attendance/employees",
+          {
+            ...employee,
 
-          descriptor: enrollFace
-            ? descriptor
-            : null,
+            dailyWage:
+              employee.dailyWage,
 
-          consent: enrollFace && consent,
-        }
-      );
+            descriptor:
+              enrollFace
+                ? descriptor
+                : null,
+
+            consent:
+              enrollFace &&
+              consent,
+          }
+        );
 
       setMessage(
         data.message ||
           "Employee registered successfully."
       );
 
-      setEmployee({
-        ...EMPTY_EMPLOYEE,
-        joiningDate: getToday(),
-      });
+      setEmployee(
+        createEmptyEmployee()
+      );
 
       setDescriptor(null);
+
       setConsent(false);
 
       stopCamera();
 
       await loadEmployees();
+
       await loadRecords();
     } catch (err) {
       setError(
@@ -718,34 +1101,261 @@ export default function Attendance() {
   };
 
   // ===================================================
-  // MARK ABSENT OR LEAVE
+  // OPEN PAYMENT EDIT MODAL
   // ===================================================
 
-  const handleMarkStatus = async (e) => {
+  const openWageModal = (emp) => {
+    const currentWage =
+      getCurrentWage(emp);
+
+    setWageEmployee(emp);
+
+    setWageForm({
+      dailyWage:
+        currentWage ?? "",
+
+      effectiveDate:
+        currentWage === null
+          ? emp.joiningDate
+          : getToday(),
+    });
+
+    setError("");
+
+    setMessage("");
+  };
+
+  // ===================================================
+  // UPDATE DAILY PAYMENT
+  // ===================================================
+
+  const handleUpdateWage = async (
+    e
+  ) => {
+    e.preventDefault();
+
+    if (
+      !wageEmployee ||
+      !isValidAmount(
+        wageForm.dailyWage
+      )
+    ) {
+      setError(
+        "Enter a valid daily payment."
+      );
+
+      return;
+    }
+
+    try {
+      setBusy(true);
+
+      setError("");
+
+      setMessage("");
+
+      const { data } =
+        await api.put(
+          `/attendance/employees/${wageEmployee._id}/wage`,
+
+          wageForm
+        );
+
+      setWageEmployee(null);
+
+      setMessage(
+        data.message ||
+          "Daily payment updated successfully."
+      );
+
+      try {
+        await loadEmployees();
+
+        await loadRecords();
+      } catch {
+        setError(
+          "Payment updated. Please refresh records."
+        );
+      }
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          err.message
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ===================================================
+  // OPEN ADVANCE PAYMENT MODAL
+  // ===================================================
+
+  const selectAdvanceForEdit = (payment) => {
+    setEditingAdvance(payment);
+    setAdvanceForm({
+      amount: (Number(payment.amountPaise) / 100).toFixed(2),
+      remark: payment.remark || "",
+      reason: "",
+    });
+    setNotification(null);
+  };
+
+  const resetAdvanceForm = () => {
+    setEditingAdvance(null);
+    setAdvanceForm({
+      amount: "",
+      remark: "",
+      reason: "",
+    });
+  };
+
+  const closeAdvanceModal = () => {
+    setAdvanceRecord(null);
+    resetAdvanceForm();
+  };
+
+  const openAdvanceModal = (record, payment = null) => {
+    setAdvanceRecord({
+      ...record,
+      date: record.date || date,
+    });
+
+    resetAdvanceForm();
+    setNotification(null);
+
+    if (payment) {
+      selectAdvanceForEdit(payment);
+    }
+  };
+
+  // ===================================================
+  // ADD / UPDATE ADVANCE PAYMENT
+  // ===================================================
+
+  const handleAdvancePayment = async (e) => {
+    e.preventDefault();
+
+    if (busy) return;
+
+    if (!advanceRecord || !isValidAmount(advanceForm.amount)) {
+      setError("Enter a valid advance amount.");
+      return;
+    }
+
+    if (editingAdvance && !advanceForm.reason.trim()) {
+      setError("Enter the reason for editing this payment.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      editingAdvance
+        ? `Update ${advanceRecord.name}'s advance from ${formatMoney(editingAdvance.amountPaise / 100)} to ${formatMoney(advanceForm.amount)}?`
+        : `Confirm advance payment of ${formatMoney(advanceForm.amount)} to ${advanceRecord.name}?`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setBusy(true);
+      setNotification(null);
+
+      const payload = {
+        employeeId: advanceRecord.employeeId,
+        date: advanceRecord.date,
+        amount: advanceForm.amount,
+        remark: advanceForm.remark,
+      };
+
+      const { data } = editingAdvance
+        ? await api.put(
+            `/attendance/advance-payment/${editingAdvance._id}`,
+            {
+              ...payload,
+              reason: advanceForm.reason,
+              expectedAmountPaise: editingAdvance.amountPaise,
+              expectedRemark: editingAdvance.remark || "",
+            }
+          )
+        : await api.post("/attendance/advance-payment", payload);
+
+      closeAdvanceModal();
+
+      setMessage(
+        data.message ||
+          (editingAdvance
+            ? "Advance payment updated successfully."
+            : "Advance payment added successfully.")
+      );
+
+      try {
+        await loadRecords(advanceRecord.date);
+      } catch {
+        setWarning("Payment saved. Please refresh attendance records.");
+      }
+    } catch (err) {
+      if (err.response?.status === 409) {
+        closeAdvanceModal();
+
+        try {
+          await loadRecords(advanceRecord.date);
+        } catch {
+          // Original conflict remains visible in the popup.
+        }
+      }
+
+      setError(
+        err.response?.data?.message ||
+          err.message ||
+          "Unable to save advance payment."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ===================================================
+  // MARK ABSENT / LEAVE
+  // ===================================================
+
+  const handleMarkStatus = async (
+    e
+  ) => {
     e.preventDefault();
 
     try {
       setBusy(true);
+
       setError("");
+
       setMessage("");
 
       if (!selectedEmployee) {
         throw new Error(
-          "Please select employee."
+          "Select employee first."
         );
       }
 
-      const { data } = await api.post(
-        "/attendance/mark-status",
-        {
-          employeeId: selectedEmployee,
-          date,
-          status: manualStatus,
-          remark,
-        }
+      const { data } =
+        await api.post(
+          "/attendance/mark-status",
+          {
+            employeeId:
+              selectedEmployee,
+
+            date,
+
+            status:
+              manualStatus,
+
+            remark,
+          }
+        );
+
+      setMessage(
+        data.message
       );
 
-      setMessage(data.message);
       setRemark("");
 
       await loadRecords();
@@ -760,28 +1370,38 @@ export default function Attendance() {
   };
 
   // ===================================================
-  // CLEAR ABSENT OR LEAVE
+  // CLEAR STATUS
   // ===================================================
 
-  const clearStatus = async (employeeId) => {
-    if (!window.confirm("Clear this status?")) {
+  const clearStatus = async (
+    employeeId
+  ) => {
+    if (
+      !window.confirm(
+        "Clear this attendance status?"
+      )
+    ) {
       return;
     }
 
     try {
       setBusy(true);
+
       setError("");
-      setMessage("");
 
-      const { data } = await api.post(
-        "/attendance/clear-status",
-        {
-          employeeId,
-          date,
-        }
+      const { data } =
+        await api.post(
+          "/attendance/clear-status",
+          {
+            employeeId,
+
+            date,
+          }
+        );
+
+      setMessage(
+        data.message
       );
-
-      setMessage(data.message);
 
       await loadRecords();
     } catch (err) {
@@ -798,23 +1418,29 @@ export default function Attendance() {
   // REMOVE FACE DATA
   // ===================================================
 
-  const removeFace = async (id) => {
-    const confirmed = window.confirm(
-      "Remove this employee's registered face data?"
-    );
+  const removeFace = async (
+    id
+  ) => {
+    const confirmed =
+      window.confirm(
+        "Remove employee's registered face data?"
+      );
 
     if (!confirmed) return;
 
     try {
       setBusy(true);
+
       setError("");
-      setMessage("");
 
-      const { data } = await api.delete(
-        `/attendance/employees/${id}/face`
+      const { data } =
+        await api.delete(
+          `/attendance/employees/${id}/face`
+        );
+
+      setMessage(
+        data.message
       );
-
-      setMessage(data.message);
 
       await loadEmployees();
     } catch (err) {
@@ -832,70 +1458,153 @@ export default function Attendance() {
   // ===================================================
 
   const changeTab = (value) => {
+    if (value === tab) return;
+
     stopCamera();
 
+    recordsRequest.current++;
+
     setTab(value);
-    setDescriptor(null);
+
     setConsent(false);
-    setMessage("");
-    setError("");
+
+    setDescriptor(null);
+
+    setNotification(null);
+
     setEditingRecord(null);
+
+    closeAdvanceModal();
+
+    setWageEmployee(null);
   };
 
   // ===================================================
-  // STATISTICS
+  // ATTENDANCE STATISTICS
   // ===================================================
 
   const stats = useMemo(
     () => ({
-      total: records.length,
+      total:
+        records.length,
 
-      present: records.filter(
-        (r) => r.status === "Present"
-      ).length,
+      present:
+        records.filter(
+          (r) =>
+            r.status === "Present"
+        ).length,
 
-      halfDay: records.filter(
-        (r) => r.status === "Half Day"
-      ).length,
+      halfDay:
+        records.filter(
+          (r) =>
+            r.status === "Half Day"
+        ).length,
 
-      absent: records.filter(
-        (r) => r.status === "Absent"
-      ).length,
+      absent:
+        records.filter(
+          (r) =>
+            r.status === "Absent"
+        ).length,
 
-      leave: records.filter(
-        (r) => r.status === "Leave"
-      ).length,
+      leave:
+        records.filter(
+          (r) =>
+            r.status === "Leave"
+        ).length,
 
-      punchedIn: records.filter(
-        (r) => r.status === "Punched In"
-      ).length,
+      punchedIn:
+        records.filter(
+          (r) =>
+            r.status === "Punched In"
+        ).length,
     }),
+
     [records]
   );
 
   // ===================================================
-  // FILTER RECORDS
+  // FILTER DAILY ATTENDANCE
   // ===================================================
 
-  const filteredRecords = useMemo(() => {
-    const term = search.trim().toLowerCase();
+  const filteredRecords =
+    useMemo(() => {
+      const term =
+        search.toLowerCase().trim();
 
-    return records.filter((record) => {
-      const matchesSearch =
-        String(record.name || "")
-          .toLowerCase()
-          .includes(term) ||
-        String(record.employeeCode || "")
-          .toLowerCase()
-          .includes(term);
+      return records.filter(
+        (record) => {
+          const matchesSearch =
+            String(record.name || "")
+              .toLowerCase()
+              .includes(term) ||
 
-      const matchesStatus =
-        filter === "All" ||
-        record.status === filter;
+            String(record.employeeCode || "")
+              .toLowerCase()
+              .includes(term);
 
-      return matchesSearch && matchesStatus;
-    });
-  }, [records, search, filter]);
+          const matchesStatus =
+            filter === "All" ||
+
+            record.status === filter;
+
+          return (
+            matchesSearch &&
+            matchesStatus
+          );
+        }
+      );
+    }, [
+      records,
+
+      search,
+
+      filter,
+    ]);
+
+  // ===================================================
+  // DAILY PAYMENT TOTALS
+  // ===================================================
+
+  const paymentTotals =
+    useMemo(
+      () =>
+        records.reduce(
+          (total, record) => {
+            total.earned +=
+              Number(
+                record.earnedPaise || 0
+              );
+
+            total.advance +=
+              Number(
+                record.advancePaise || 0
+              );
+
+            total.balance +=
+              Number(
+                record.balancePaise || 0
+              );
+
+            total.minutes +=
+              Number(
+                record.workingMinutes || 0
+              );
+
+            return total;
+          },
+          {
+            earned: 0,
+
+            advance: 0,
+
+            balance: 0,
+
+            minutes: 0,
+          }
+        ),
+
+      [records]
+    );
 
   // ===================================================
   // ADMIN CHECK
@@ -910,119 +1619,226 @@ export default function Attendance() {
   }
 
   // ===================================================
-  // UI
+  // MAIN UI
   // ===================================================
 
   return (
     <div className="space-y-6 text-slate-800 dark:text-slate-100">
 
-      {/* PAGE HEADER */}
+      {/* ==============================================
+          PAGE HEADER
+      ============================================== */}
 
       <div className="flex flex-wrap items-center justify-between gap-4">
 
         <div>
+
           <h1 className="text-3xl font-black">
             Employee Attendance
           </h1>
 
           <p className="mt-1 text-sm text-slate-500">
-            Vraj Creation Employee Attendance Management
+            Vraj Creation Employee Attendance & Payment Management
           </p>
+
         </div>
 
         <div className="rounded-xl bg-amber-100 px-4 py-3 text-sm font-bold text-amber-700">
-          Working Hours: 08:00 AM – 06:00 PM
+
+          Working Hours: 10:00 AM – 06:00 PM
+
         </div>
 
       </div>
 
-      {/* STATISTICS */}
+      {/* ==============================================
+          STATISTICS CARDS
+      ============================================== */}
 
       {tab !== "monthly" && (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
 
           {[
-            ["Total Employees", stats.total, "text-slate-600"],
-            ["Present", stats.present, "text-emerald-600"],
-            ["Half Day", stats.halfDay, "text-amber-600"],
-            ["Absent", stats.absent, "text-red-600"],
-            ["Leave", stats.leave, "text-blue-600"],
-            ["Punched In", stats.punchedIn, "text-cyan-600"],
-          ].map(([label, count, color]) => (
-            <div key={label} className={CARD}>
+            [
+              "Total Employees",
+              stats.total,
+              "text-slate-600 dark:text-slate-300",
+            ],
 
-              <p className="text-sm font-medium text-slate-500">
-                {label}
-              </p>
+            [
+              "Present",
+              stats.present,
+              "text-emerald-600",
+            ],
 
-              <h2 className={`mt-2 text-3xl font-black ${color}`}>
-                {count}
-              </h2>
+            [
+              "Half Day",
+              stats.halfDay,
+              "text-amber-600",
+            ],
 
-            </div>
-          ))}
+            [
+              "Absent",
+              stats.absent,
+              "text-red-600",
+            ],
+
+            [
+              "Leave",
+              stats.leave,
+              "text-blue-600",
+            ],
+
+            [
+              "Punched In",
+              stats.punchedIn,
+              "text-cyan-600",
+            ],
+          ].map(
+            ([label, count, color]) => (
+              <div
+                key={label}
+                className={CARD}
+              >
+
+                <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                  {label}
+                </p>
+
+                <h2 className={`mt-2 text-3xl font-black ${color}`}>
+                  {count}
+                </h2>
+
+              </div>
+            )
+          )}
 
         </div>
       )}
 
-      {/* TABS */}
+      {/* ==============================================
+          NAVIGATION TABS
+      ============================================== */}
 
       <div className="flex flex-wrap gap-2">
 
         {[
-          ["punch", "Automatic Attendance"],
-          ["register", "Register Employee"],
-          ["records", "Daily Attendance"],
-          ["monthly", "Monthly Report"],
-        ].map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            disabled={busy}
-            onClick={() => changeTab(value)}
-            className={`${BUTTON} ${
-              tab === value
-                ? "bg-slate-900 text-white"
-                : "border border-slate-300 bg-white text-slate-700"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+          [
+            "punch",
+            "Automatic Attendance",
+          ],
+
+          [
+            "register",
+            "Register Employee",
+          ],
+
+          [
+            "records",
+            "Daily Attendance",
+          ],
+
+          [
+            "monthly",
+            "Monthly Report",
+          ],
+        ].map(
+          ([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                changeTab(value)
+              }
+              className={`${BUTTON} ${
+                tab === value
+                  ? "bg-slate-900 text-white dark:bg-blue-600"
+                  : "border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          )
+        )}
 
       </div>
 
-      {/* MESSAGES */}
+      {/* ==============================================
+          SUCCESS / ERROR MESSAGES
+      ============================================== */}
 
-      {message && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 font-semibold text-emerald-700"
-        >
-          {message}
-        </div>
-      )}
+      {notification &&
+        createPortal(
+          <div className="pointer-events-none fixed inset-x-0 top-5 z-[2147483647] flex justify-center px-4">
+            <div
+              role={notification.type === "success" ? "status" : "alert"}
+              aria-live={notification.type === "success" ? "polite" : "assertive"}
+              className={`pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-2xl border p-4 shadow-2xl ${
+                notification.type === "error"
+                  ? "border-red-300 bg-red-50 text-red-900"
+                  : notification.type === "warning"
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-900"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl font-bold text-white ${
+                  notification.type === "error"
+                    ? "bg-red-600"
+                    : notification.type === "warning"
+                      ? "bg-amber-600"
+                      : "bg-emerald-600"
+                }`}
+              >
+                {notification.type === "success" ? "✓" : "!"}
+              </span>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 p-4 font-semibold text-red-700"
-        >
-          {error}
-        </div>
-      )}
+              <div className="min-w-0 flex-1">
+                <p className="font-black">
+                  {notification.type === "error"
+                    ? "Error"
+                    : notification.type === "warning"
+                      ? "Notice"
+                      : "Success"}
+                </p>
+                <p className="mt-1 break-words text-sm font-medium">
+                  {notification.text}
+                </p>
+              </div>
 
-      {/* FACE SCANNER */}
+              <button
+                type="button"
+                aria-label="Close notification"
+                onClick={() => setNotification(null)}
+                className="shrink-0 rounded-lg px-2 py-1 text-lg font-bold hover:bg-black/10"
+              >
+                ×
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
 
-      {(tab === "punch" || tab === "register") && (
+      {/* ==============================================
+          CAMERA SECTION
+      ============================================== */}
+
+      {(
+        tab === "punch" ||
+        tab === "register"
+      ) && (
         <div className={CARD}>
 
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
 
             <h2 className="text-lg font-bold">
+
               {tab === "punch"
                 ? "Automatic Face Scanner"
                 : "Register Employee Face"}
+
             </h2>
 
             <span
@@ -1032,9 +1848,11 @@ export default function Attendance() {
                   : "bg-slate-100 text-slate-500"
               }`}
             >
+
               {cameraActive
                 ? "● Camera Active"
                 : "● Camera Offline"}
+
             </span>
 
           </div>
@@ -1050,7 +1868,8 @@ export default function Attendance() {
               muted
               className="aspect-video w-full object-cover"
               style={{
-                transform: "scaleX(-1)",
+                transform:
+                  "scaleX(-1)",
               }}
             />
 
@@ -1081,20 +1900,16 @@ export default function Attendance() {
           {/* SCAN STATUS */}
 
           {tab === "punch" && (
-            <div className="mt-4 text-center">
-
-              <p
-                role="status"
-                className={`font-bold ${
-                  cameraActive
-                    ? "text-emerald-600"
-                    : "text-slate-500"
-                }`}
-              >
-                {scanStatus}
-              </p>
-
-            </div>
+            <p
+              role="status"
+              className={`mt-4 text-center font-bold ${
+                cameraActive
+                  ? "text-emerald-600"
+                  : "text-slate-500"
+              }`}
+            >
+              {scanStatus}
+            </p>
           )}
 
           {/* CAMERA CONTROLS */}
@@ -1103,19 +1918,31 @@ export default function Attendance() {
 
             <button
               type="button"
-              disabled={busy || cameraActive}
-              onClick={startCamera}
-              className={`${BUTTON} bg-slate-900 text-white`}
+              disabled={
+                busy ||
+                cameraActive
+              }
+              onClick={
+                startCamera
+              }
+              className={`${BUTTON} bg-slate-900 text-white dark:bg-blue-600`}
             >
+
               {busy && !cameraActive
                 ? "Loading..."
                 : "Start Camera"}
+
             </button>
 
             <button
               type="button"
-              disabled={busy || !cameraActive}
-              onClick={stopCamera}
+              disabled={
+                busy ||
+                !cameraActive
+              }
+              onClick={
+                stopCamera
+              }
               className={`${BUTTON} bg-red-100 text-red-700`}
             >
               Stop Camera
@@ -1126,25 +1953,27 @@ export default function Attendance() {
         </div>
       )}
 
-      {/* AUTOMATIC ATTENDANCE */}
+      {/* ==============================================
+          AUTOMATIC ATTENDANCE
+      ============================================== */}
 
       {tab === "punch" && (
         <>
 
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-center">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-center dark:border-emerald-900 dark:bg-emerald-950">
 
-            <h2 className="text-lg font-bold text-emerald-800">
+            <h2 className="text-lg font-bold text-emerald-700 dark:text-emerald-400">
               Automatic Attendance System
             </h2>
 
-            <p className="mt-2 text-sm text-emerald-700">
+            <p className="mt-2 text-sm text-emerald-600 dark:text-emerald-400">
               Look at the camera to record attendance automatically.
               After scanning, step away from the camera.
             </p>
 
           </div>
 
-          {/* LAST PUNCH */}
+          {/* LAST SUCCESSFUL PUNCH */}
 
           {lastPunch && (
             <div className={CARD}>
@@ -1176,12 +2005,14 @@ export default function Attendance() {
                         : "bg-red-100 text-red-700"
                     }`}
                   >
+
                     {lastPunch.action === "in"
                       ? "✓ Punch In"
                       : "✓ Punch Out"}
+
                   </span>
 
-                  <p className="mt-4 text-lg font-bold">
+                  <p className="mt-4 font-bold">
                     {formatTime(lastPunch.time)}
                   </p>
 
@@ -1189,19 +2020,82 @@ export default function Attendance() {
 
               </div>
 
+              {/* PAYMENT AFTER PUNCH OUT */}
+
+              {lastPunch.action === "out" &&
+                lastPunch.wageConfigured &&
+                !lastPunch.paymentPending && (
+                <div className="mt-5 grid gap-3 border-t pt-5 md:grid-cols-3 dark:border-slate-700">
+
+                  <div className="rounded-xl bg-emerald-50 p-4 dark:bg-emerald-950">
+
+                    <p className="text-xs font-bold text-emerald-600">
+                      Earned Payment
+                    </p>
+
+                    <h3 className="mt-2 text-xl font-black text-emerald-600">
+                      {formatMoney(
+                        lastPunch.payment
+                      )}
+                    </h3>
+
+                  </div>
+
+                  <div className="rounded-xl bg-orange-50 p-4 dark:bg-orange-950">
+
+                    <p className="text-xs font-bold text-orange-600">
+                      Advance Payment
+                    </p>
+
+                    <h3 className="mt-2 text-xl font-black text-orange-600">
+                      {formatMoney(
+                        lastPunch.advance
+                      )}
+                    </h3>
+
+                  </div>
+
+                  <div className="rounded-xl bg-blue-50 p-4 dark:bg-blue-950">
+
+                    <p className="text-xs font-bold text-blue-600">
+                      Remaining Payment
+                    </p>
+
+                    <h3 className="mt-2 text-xl font-black text-blue-600">
+                      {formatMoney(
+                        lastPunch.balance
+                      )}
+                    </h3>
+
+                  </div>
+
+                </div>
+              )}
+
+              {lastPunch.action === "out" &&
+                !lastPunch.wageConfigured && (
+                  <p className="mt-4 text-sm font-bold text-amber-600">
+                    Set employee daily payment to calculate earnings.
+                  </p>
+                )}
+
             </div>
           )}
 
         </>
       )}
 
-      {/* REGISTER EMPLOYEE */}
+      {/* ==============================================
+          REGISTER EMPLOYEE
+      ============================================== */}
 
       {tab === "register" && (
         <>
 
           <form
-            onSubmit={handleRegister}
+            onSubmit={
+              handleRegister
+            }
             className={CARD}
           >
 
@@ -1212,45 +2106,79 @@ export default function Attendance() {
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
 
               {[
-                ["employeeCode", "Employee Code"],
-                ["name", "Employee Name"],
-                ["mobile", "Mobile Number"],
-                ["designation", "Designation"],
-                ["department", "Department"],
-              ].map(([field, label]) => (
-                <div key={field}>
+                [
+                  "employeeCode",
+                  "Employee Code",
+                ],
 
-                  <label className="mb-1 block text-sm font-bold">
-                    {label}
-                  </label>
+                [
+                  "name",
+                  "Employee Name",
+                ],
 
-                  <input
-                    type={field === "mobile" ? "tel" : "text"}
-                    className={INPUT}
-                    disabled={busy}
-                    value={employee[field]}
-                    required={
-                      field === "name" ||
-                      field === "employeeCode"
-                    }
-                    onChange={(e) => {
-                      setEmployee((prev) => ({
-                        ...prev,
-                        [field]: e.target.value,
-                      }));
+                [
+                  "mobile",
+                  "Mobile Number",
+                ],
 
-                      if (
-                        field === "name" ||
-                        field === "employeeCode"
-                      ) {
-                        setDescriptor(null);
-                        setConsent(false);
+                [
+                  "designation",
+                  "Designation",
+                ],
+
+                [
+                  "department",
+                  "Department",
+                ],
+              ].map(
+                ([field, label]) => (
+                  <div key={field}>
+
+                    <label className="mb-1 block text-sm font-bold">
+                      {label}
+                    </label>
+
+                    <input
+                      type={
+                        field === "mobile"
+                          ? "tel"
+                          : "text"
                       }
-                    }}
-                  />
+                      className={INPUT}
+                      disabled={busy}
+                      value={
+                        employee[field]
+                      }
+                      required={
+                        field === "employeeCode" ||
+                        field === "name"
+                      }
+                      onChange={(e) => {
+                        setEmployee(
+                          (prev) => ({
+                            ...prev,
 
-                </div>
-              ))}
+                            [field]:
+                              e.target.value,
+                          })
+                        );
+
+                        if (
+                          field === "name" ||
+                          field === "employeeCode"
+                        ) {
+                          setDescriptor(null);
+
+                          setConsent(false);
+                        }
+                      }}
+                    />
+
+                  </div>
+                )
+              )}
+
+              {/* JOINING DATE */}
 
               <div>
 
@@ -1260,23 +2188,107 @@ export default function Attendance() {
 
                 <input
                   type="date"
-                  value={employee.joiningDate}
                   required
                   disabled={busy}
+                  value={
+                    employee.joiningDate
+                  }
                   className={INPUT}
                   onChange={(e) =>
-                    setEmployee((prev) => ({
-                      ...prev,
-                      joiningDate: e.target.value,
-                    }))
+                    setEmployee(
+                      (prev) => ({
+                        ...prev,
+
+                        joiningDate:
+                          e.target.value,
+                      })
+                    )
                   }
                 />
 
               </div>
 
+              {/* DAILY PAYMENT */}
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  Daily Payment (₹)
+                </label>
+
+                <input
+                  type="number"
+                  min="0.01"
+                  max="1000000"
+                  step="0.01"
+                  required
+                  disabled={busy}
+                  placeholder="Enter daily payment e.g. 600"
+                  value={
+                    employee.dailyWage
+                  }
+                  className={INPUT}
+                  onChange={(e) =>
+                    setEmployee(
+                      (prev) => ({
+                        ...prev,
+
+                        dailyWage:
+                          e.target.value,
+                      })
+                    )
+                  }
+                />
+
+              </div>
+
+              {/* HOURLY PAYMENT */}
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  Hourly Payment (₹)
+                </label>
+
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-400">
+
+                  {formatMoney(
+                    Number(
+                      employee.dailyWage || 0
+                    ) / 8
+                  )}
+
+                  {" / Hour"}
+
+                </div>
+
+              </div>
+
+              {/* HALF DAY PAYMENT */}
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  4 Hours Payment (₹)
+                </label>
+
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-400">
+
+                  {formatMoney(
+                    Number(
+                      employee.dailyWage || 0
+                    ) / 2
+                  )}
+
+                </div>
+
+              </div>
+
             </div>
 
-            {/* FACE REGISTRATION */}
+            {/* ========================================
+                FACE REGISTRATION
+            ======================================== */}
 
             <div className="mt-6 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
 
@@ -1284,11 +2296,17 @@ export default function Attendance() {
 
                 <input
                   type="checkbox"
-                  checked={enrollFace}
+                  checked={
+                    enrollFace
+                  }
                   disabled={busy}
                   onChange={(e) => {
-                    setEnrollFace(e.target.checked);
+                    setEnrollFace(
+                      e.target.checked
+                    );
+
                     setDescriptor(null);
+
                     setConsent(false);
                   }}
                 />
@@ -1307,9 +2325,13 @@ export default function Attendance() {
                       checked={consent}
                       disabled={busy}
                       onChange={(e) => {
-                        setConsent(e.target.checked);
+                        setConsent(
+                          e.target.checked
+                        );
 
-                        if (!e.target.checked) {
+                        if (
+                          !e.target.checked
+                        ) {
                           setDescriptor(null);
                         }
                       }}
@@ -1327,16 +2349,20 @@ export default function Attendance() {
                       !consent ||
                       busy
                     }
-                    onClick={registerFace}
+                    onClick={
+                      registerFace
+                    }
                     className={`${BUTTON} mt-4 bg-blue-600 text-white`}
                   >
+
                     {descriptor
                       ? "Recapture Face"
                       : "Capture Employee Face"}
+
                   </button>
 
                   {descriptor && (
-                    <p className="mt-3 font-bold text-emerald-600">
+                    <p className="mt-3 text-sm font-bold text-emerald-600">
                       ✓ Face captured successfully.
                     </p>
                   )}
@@ -1349,14 +2375,20 @@ export default function Attendance() {
             <button
               type="submit"
               disabled={busy}
-              className={`${BUTTON} mt-5 bg-slate-900 text-white`}
+              className={`${BUTTON} mt-5 bg-slate-900 text-white dark:bg-blue-600`}
             >
-              {busy ? "Saving..." : "Save Employee"}
+
+              {busy
+                ? "Saving..."
+                : "Save Employee"}
+
             </button>
 
           </form>
 
-          {/* REGISTERED EMPLOYEES */}
+          {/* ============================================
+              REGISTERED EMPLOYEES TABLE
+          ============================================ */}
 
           <div className={CARD}>
 
@@ -1366,7 +2398,7 @@ export default function Attendance() {
 
             <div className="overflow-x-auto">
 
-              <table className="w-full min-w-[700px] text-left text-sm">
+              <table className="w-full min-w-[1000px] text-left text-sm">
 
                 <thead className="bg-slate-100 dark:bg-slate-800">
 
@@ -1374,16 +2406,28 @@ export default function Attendance() {
 
                     {[
                       "Employee Code",
+
                       "Employee Name",
+
                       "Mobile",
+
                       "Department",
+
                       "Face Status",
+
+                      "Daily Payment",
+
                       "Action",
-                    ].map((title) => (
-                      <th key={title} className="p-3">
-                        {title}
-                      </th>
-                    ))}
+                    ].map(
+                      (title) => (
+                        <th
+                          key={title}
+                          className="p-3"
+                        >
+                          {title}
+                        </th>
+                      )
+                    )}
 
                   </tr>
 
@@ -1391,70 +2435,131 @@ export default function Attendance() {
 
                 <tbody>
 
-                  {employees.map((emp) => (
-                    <tr
-                      key={emp._id}
-                      className="border-b border-slate-200"
-                    >
+                  {employees.map(
+                    (emp) => (
+                      <tr
+                        key={
+                          emp._id
+                        }
+                        className="border-b border-slate-200 dark:border-slate-700"
+                      >
 
-                      <td className="p-3">
-                        {emp.employeeCode}
-                      </td>
+                        <td className="p-3">
+                          {emp.employeeCode}
+                        </td>
 
-                      <td className="p-3 font-bold">
-                        {emp.name}
-                      </td>
+                        <td className="p-3 font-bold">
+                          {emp.name}
+                        </td>
 
-                      <td className="p-3">
-                        {emp.mobile || "—"}
-                      </td>
+                        <td className="p-3">
+                          {emp.mobile || "—"}
+                        </td>
 
-                      <td className="p-3">
-                        {emp.department || "—"}
-                      </td>
+                        <td className="p-3">
+                          {emp.department || "—"}
+                        </td>
 
-                      <td className="p-3">
+                        {/* FACE STATUS */}
 
-                        <span
-                          className={`rounded-full px-3 py-1 text-xs font-bold ${
-                            emp.faceRegistered
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-amber-100 text-amber-700"
-                          }`}
-                        >
-                          {emp.faceRegistered
-                            ? "Registered"
-                            : "Not Registered"}
-                        </span>
+                        <td className="p-3">
 
-                      </td>
-
-                      <td className="p-3">
-
-                        {emp.faceRegistered && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => removeFace(emp._id)}
-                            className="font-bold text-red-600"
+                          <span
+                            className={`rounded-full px-3 py-1 text-xs font-bold ${
+                              emp.faceRegistered
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
                           >
-                            Remove Face Data
-                          </button>
-                        )}
 
-                      </td>
+                            {emp.faceRegistered
+                              ? "Registered"
+                              : "Not Registered"}
 
-                    </tr>
-                  ))}
+                          </span>
 
-                  {employees.length === 0 && (
+                        </td>
+
+                        {/* DAILY PAYMENT */}
+
+                        <td className="p-3">
+
+                          <p className="font-black text-emerald-600">
+
+                            {getCurrentWage(emp) !== null
+                              ? formatMoney(
+                                  getCurrentWage(emp)
+                                )
+                              : "Not Set"}
+
+                          </p>
+
+                          {getCurrentWage(emp) !== null && (
+                            <p className="mt-1 text-xs text-slate-500">
+
+                              {formatMoney(
+                                getCurrentWage(emp) / 8
+                              )}
+
+                              {" / Hour"}
+
+                            </p>
+                          )}
+
+                        </td>
+
+                        {/* ACTIONS */}
+
+                        <td className="p-3">
+
+                          <div className="flex flex-wrap items-center gap-2">
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                openWageModal(emp)
+                              }
+                              className="rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-200"
+                            >
+
+                              {getCurrentWage(emp) === null
+                                ? "Set Payment"
+                                : "Edit Payment"}
+
+                            </button>
+
+                            {emp.faceRegistered && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  removeFace(emp._id)
+                                }
+                                className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600"
+                              >
+                                Remove Face Data
+                              </button>
+                            )}
+
+                          </div>
+
+                        </td>
+
+                      </tr>
+                    )
+                  )}
+
+                  {!employees.length && (
                     <tr>
+
                       <td
-                        colSpan={6}
-                        className="p-8 text-center text-slate-500"
+                        colSpan={7}
+                        className="p-10 text-center text-slate-500"
                       >
                         No employees registered.
                       </td>
+
                     </tr>
                   )}
 
@@ -1469,7 +2574,9 @@ export default function Attendance() {
         </>
       )}
 
-      {/* DAILY ATTENDANCE */}
+      {/* ==============================================
+          DAILY ATTENDANCE
+      ============================================== */}
 
       {tab === "records" && (
         <>
@@ -1482,19 +2589,25 @@ export default function Attendance() {
               type="date"
               value={date}
               max={getToday()}
+              disabled={busy}
               className={INPUT}
               onChange={(e) =>
-                setDate(e.target.value || getToday())
+                setDate(
+                  e.target.value ||
+                    getToday()
+                )
               }
             />
 
             <input
-              type="text"
+              type="search"
               placeholder="Search employee..."
               value={search}
               className={INPUT}
               onChange={(e) =>
-                setSearch(e.target.value)
+                setSearch(
+                  e.target.value
+                )
               }
             />
 
@@ -1502,49 +2615,162 @@ export default function Attendance() {
               value={filter}
               className={INPUT}
               onChange={(e) =>
-                setFilter(e.target.value)
+                setFilter(
+                  e.target.value
+                )
               }
             >
 
               {[
                 "All",
+
                 "Present",
+
                 "Half Day",
+
                 "Absent",
+
                 "Leave",
+
                 "Punched In",
+
                 "Short Hours",
+
                 "Missing Punch Out",
+
                 "Pending",
-              ].map((status) => (
-                <option key={status} value={status}>
-                  {status}
-                </option>
-              ))}
+              ].map(
+                (status) => (
+                  <option
+                    key={status}
+                    value={status}
+                  >
+                    {status}
+                  </option>
+                )
+              )}
 
             </select>
 
           </div>
 
-          {/* MARK ABSENT OR LEAVE */}
+          {/* ============================================
+              DAILY PAYMENT SUMMARY
+          ============================================ */}
+
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+
+            <div className={CARD}>
+
+              <p className="text-sm font-medium text-slate-500">
+                Total Working Hours
+              </p>
+
+              <h2 className="mt-2 text-2xl font-black">
+
+                {formatDuration(
+                  paymentTotals.minutes
+                )}
+
+              </h2>
+
+            </div>
+
+            <div className={CARD}>
+
+              <p className="text-sm font-medium text-slate-500">
+                Total Payment
+              </p>
+
+              <h2 className="mt-2 text-2xl font-black text-emerald-600">
+
+                {formatMoney(
+                  paymentTotals.earned / 100
+                )}
+
+              </h2>
+
+            </div>
+
+            <div className={CARD}>
+
+              <p className="text-sm font-medium text-slate-500">
+                Total Advance Payment
+              </p>
+
+              <h2 className="mt-2 text-2xl font-black text-orange-600">
+
+                {formatMoney(
+                  paymentTotals.advance / 100
+                )}
+
+              </h2>
+
+            </div>
+
+            <div className={CARD}>
+
+              <p className="text-sm font-medium text-slate-500">
+                Recorded Net Balance
+              </p>
+
+              <h2 className={`mt-2 text-2xl font-black ${
+                paymentTotals.balance < 0
+                  ? "text-red-600"
+                  : "text-blue-600"
+              }`}>
+
+                {formatMoney(
+                  paymentTotals.balance / 100
+                )}
+
+              </h2>
+
+            </div>
+
+          </div>
+
+          {/* PENDING PAYMENT NOTICE */}
+
+          {records.some(
+            (record) =>
+              record.paymentPending ||
+              !record.wageConfigured
+          ) && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-400">
+              Some employee payments are pending.
+              Complete missing attendance or set the daily payment.
+            </div>
+          )}
+
+          {/* ============================================
+              MARK ABSENT / LEAVE
+          ============================================ */}
 
           <form
-            onSubmit={handleMarkStatus}
+            onSubmit={
+              handleMarkStatus
+            }
             className={CARD}
           >
 
-            <h2 className="mb-4 text-lg font-bold">
+            <h2 className="mb-4 font-bold">
               Mark Absent / Leave
             </h2>
 
             <div className="grid gap-3 lg:grid-cols-4">
 
               <select
-                value={selectedEmployee}
+                value={
+                  selectedEmployee
+                }
                 required
+                disabled={busy}
                 className={INPUT}
                 onChange={(e) =>
-                  setSelectedEmployee(e.target.value)
+                  setSelectedEmployee(
+                    e.target.value
+                  )
                 }
               >
 
@@ -1552,24 +2778,39 @@ export default function Attendance() {
                   Select Employee
                 </option>
 
-                {employees.map((emp) => (
-                  <option
-                    key={emp._id}
-                    value={emp._id}
-                  >
-                    {emp.employeeCode} — {emp.name}
-                  </option>
-                ))}
+                {employees
+                  .filter(
+                    (emp) =>
+                      emp.joiningDate <= date
+                  )
+                  .map(
+                    (emp) => (
+                      <option
+                        key={emp._id}
+                        value={emp._id}
+                      >
+
+                        {emp.employeeCode} — {emp.name}
+
+                      </option>
+                    )
+                  )}
 
               </select>
 
               <select
-                value={manualStatus}
+                value={
+                  manualStatus
+                }
                 className={INPUT}
+                disabled={busy}
                 onChange={(e) =>
-                  setManualStatus(e.target.value)
+                  setManualStatus(
+                    e.target.value
+                  )
                 }
               >
+
                 <option value="Leave">
                   Leave
                 </option>
@@ -1577,22 +2818,28 @@ export default function Attendance() {
                 <option value="Absent">
                   Absent
                 </option>
+
               </select>
 
               <input
                 value={remark}
-                required={manualStatus === "Leave"}
+                required={
+                  manualStatus === "Leave"
+                }
+                disabled={busy}
                 placeholder="Reason / remark"
                 className={INPUT}
                 onChange={(e) =>
-                  setRemark(e.target.value)
+                  setRemark(
+                    e.target.value
+                  )
                 }
               />
 
               <button
-                type="submit"
                 disabled={busy}
-                className={`${BUTTON} bg-amber-600 text-white`}
+                type="submit"
+                className={`${BUTTON} bg-amber-600 text-white hover:bg-amber-700`}
               >
                 Save Status
               </button>
@@ -1601,7 +2848,9 @@ export default function Attendance() {
 
           </form>
 
-          {/* ATTENDANCE TABLE */}
+          {/* ============================================
+              DAILY ATTENDANCE TABLE
+          ============================================ */}
 
           <div className={CARD}>
 
@@ -1613,27 +2862,35 @@ export default function Attendance() {
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={
+                  busy ||
+                  recordsLoading
+                }
                 onClick={async () => {
                   try {
                     setError("");
+
                     await loadRecords();
                   } catch {
                     setError(
-                      "Unable to refresh report."
+                      "Unable to refresh records."
                     );
                   }
                 }}
-                className={`${BUTTON} bg-slate-900 text-white`}
+                className={`${BUTTON} bg-slate-900 text-white dark:bg-blue-600`}
               >
-                Refresh
+
+                {recordsLoading
+                  ? "Loading..."
+                  : "Refresh"}
+
               </button>
 
             </div>
 
             <div className="overflow-x-auto">
 
-              <table className="w-full min-w-[1000px] text-left text-sm">
+              <table className="w-full min-w-[1300px] text-left text-sm">
 
                 <thead className="bg-slate-100 dark:bg-slate-800">
 
@@ -1641,18 +2898,34 @@ export default function Attendance() {
 
                     {[
                       "Code",
+
                       "Employee",
+
                       "Punch In",
+
                       "Punch Out",
+
                       "Working Hours",
-                      "Status",
+
+                      "Payment",
+
+                      "Advance Payment",
+
+                      "Remaining",
+
                       "Remark",
+
                       "Action",
-                    ].map((heading) => (
-                      <th key={heading} className="p-3">
-                        {heading}
-                      </th>
-                    ))}
+                    ].map(
+                      (heading) => (
+                        <th
+                          key={heading}
+                          className="whitespace-nowrap p-3"
+                        >
+                          {heading}
+                        </th>
+                      )
+                    )}
 
                   </tr>
 
@@ -1660,99 +2933,267 @@ export default function Attendance() {
 
                 <tbody>
 
-                  {filteredRecords.map((record) => (
-                    <tr
-                      key={record.employeeId}
-                      className="border-b border-slate-200"
-                    >
+                  {filteredRecords.map(
+                    (record) => (
+                      <tr
+                        key={
+                          record.employeeId
+                        }
+                        className="border-b border-slate-200 transition hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/50"
+                      >
 
-                      <td className="p-3">
-                        {record.employeeCode}
-                      </td>
+                        {/* EMPLOYEE CODE */}
 
-                      <td className="p-3 font-bold">
-                        {record.name}
-                      </td>
+                        <td className="p-3">
+                          {record.employeeCode}
+                        </td>
 
-                      <td className="p-3 font-semibold text-emerald-600">
-                        {formatTime(record.punchIn)}
-                      </td>
+                        {/* NAME */}
 
-                      <td className="p-3 font-semibold text-red-600">
-                        {formatTime(record.punchOut)}
-                      </td>
+                        <td className="p-3">
 
-                      <td className="p-3 font-semibold">
-                        {record.punchIn && record.punchOut
-                          ? formatDuration(record.workingMinutes)
-                          : "—"}
-                      </td>
+                          <p className="font-bold">
+                            {record.name}
+                          </p>
 
-                      <td className="p-3">
+                          <p className="mt-1 text-xs text-slate-500">
 
-                        <span
-                          className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold ${
-                            statusColors[record.status] ||
-                            statusColors.Pending
-                          }`}
-                        >
-                          {record.status}
-                        </span>
+                            {record.wageConfigured
+                              ? `${formatMoney(record.dailyWage)} / Day`
+                              : "Payment not set"}
 
-                      </td>
+                          </p>
 
-                      <td className="p-3">
-                        {record.remark || "—"}
-                      </td>
+                        </td>
 
-                      <td className="p-3">
+                        {/* PUNCH IN */}
 
-                        <div className="flex items-center gap-2">
+                        <td className="whitespace-nowrap p-3 font-semibold text-emerald-600">
 
-                          {/* EDIT BUTTON */}
+                          {formatTime(
+                            record.punchIn
+                          )}
 
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              setEditingRecord({
-                                ...record,
-                                date: record.date || date,
-                              })
-                            }
-                            className="rounded-lg bg-blue-100 px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-200"
-                          >
-                            Edit
-                          </button>
+                        </td>
 
-                          {record.manualStatus && (
+                        {/* PUNCH OUT */}
+
+                        <td className="whitespace-nowrap p-3 font-semibold text-red-600">
+
+                          {formatTime(
+                            record.punchOut
+                          )}
+
+                        </td>
+
+                        {/* WORKING HOURS */}
+
+                        <td className="whitespace-nowrap p-3 font-bold">
+
+                          {record.punchIn &&
+                          record.punchOut
+                            ? formatDuration(
+                                record.workingMinutes
+                              )
+                            : "—"}
+
+                        </td>
+
+                        {/* EARNED PAYMENT */}
+
+                        <td className="p-3">
+
+                          {!record.wageConfigured ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                const emp =
+                                  employees.find(
+                                    (item) =>
+                                      String(item._id) ===
+                                      String(record.employeeId)
+                                  );
+
+                                if (emp) {
+                                  openWageModal(emp);
+                                } else {
+                                  setError(
+                                    "Employee not found."
+                                  );
+                                }
+                              }}
+                              className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-700"
+                            >
+                              Set Payment
+                            </button>
+                          ) : record.paymentPending ? (
+                            <span className="font-bold text-amber-600">
+                              Pending
+                            </span>
+                          ) : (
+                            <span className="whitespace-nowrap font-black text-emerald-600">
+
+                              {formatMoney(
+                                record.earnedAmount
+                              )}
+
+                            </span>
+                          )}
+
+                        </td>
+
+                        {/* ADVANCE PAYMENT */}
+
+                        <td className="p-3">
+
+                          <div className="flex flex-wrap items-center gap-2">
+
+                            <span className="whitespace-nowrap font-bold text-orange-600">
+
+                              {formatMoney(
+                                record.advanceAmount
+                              )}
+
+                            </span>
+
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() =>
-                                clearStatus(record.employeeId)
+                                openAdvanceModal(
+                                  record
+                                )
                               }
-                              className="rounded-lg bg-red-100 px-3 py-2 text-xs font-bold text-red-700"
+                              className="whitespace-nowrap rounded-lg bg-orange-100 px-3 py-2 text-xs font-bold text-orange-700 transition hover:bg-orange-200"
                             >
-                              Clear
+                              + Advance
                             </button>
+
+                            {record.advancePayments?.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  openAdvanceModal(
+                                    record,
+                                    record.advancePayments.length === 1
+                                      ? record.advancePayments[0]
+                                      : null
+                                  )
+                                }
+                                className="whitespace-nowrap rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-200"
+                              >
+                                Edit
+                              </button>
+                            )}
+
+                          </div>
+
+                        </td>
+
+                        {/* REMAINING PAYMENT */}
+
+                        <td className="p-3">
+
+                          {record.paymentPending ||
+                          !record.wageConfigured ? (
+                            <span className="font-bold text-amber-600">
+                              Pending
+                            </span>
+                          ) : (
+                            <span
+                              className={`whitespace-nowrap font-black ${
+                                record.balanceAmount < 0
+                                  ? "text-red-600"
+                                  : "text-blue-600"
+                              }`}
+                            >
+
+                              {formatMoney(
+                                record.balanceAmount
+                              )}
+
+                            </span>
                           )}
 
-                        </div>
+                        </td>
 
-                      </td>
+                        {/* REMARK */}
 
-                    </tr>
-                  ))}
+                        <td className="p-3">
 
-                  {filteredRecords.length === 0 && (
+                          {record.manualStatus && (
+                            <p className="mb-1 text-xs font-bold text-amber-600">
+                              {record.manualStatus}
+                            </p>
+                          )}
+
+                          {record.remark || "—"}
+
+                        </td>
+
+                        {/* EDIT ACTION */}
+
+                        <td className="p-3">
+
+                          <div className="flex flex-wrap gap-2">
+
+                            <button
+                              type="button"
+                              disabled={
+                                busy ||
+                                recordsLoading
+                              }
+                              onClick={() =>
+                                setEditingRecord({
+                                  ...record,
+
+                                  date:
+                                    record.date ||
+                                    date,
+                                })
+                              }
+                              className="rounded-lg bg-blue-100 px-4 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-200"
+                            >
+                              Edit
+                            </button>
+
+                            {record.manualStatus && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  clearStatus(
+                                    record.employeeId
+                                  )
+                                }
+                                className="rounded-lg bg-red-100 px-3 py-2 text-xs font-bold text-red-700"
+                              >
+                                Clear
+                              </button>
+                            )}
+
+                          </div>
+
+                        </td>
+
+                      </tr>
+                    )
+                  )}
+
+                  {!filteredRecords.length && (
                     <tr>
 
                       <td
-                        colSpan={8}
+                        colSpan={10}
                         className="p-10 text-center text-slate-500"
                       >
-                        No attendance records found.
+
+                        {recordsLoading
+                          ? "Loading attendance..."
+                          : "No attendance records found."}
+
                       </td>
 
                     </tr>
@@ -1769,17 +3210,23 @@ export default function Attendance() {
         </>
       )}
 
-      {/* MONTHLY ATTENDANCE REPORT */}
+      {/* ==============================================
+          MONTHLY REPORT
+      ============================================== */}
 
       {tab === "monthly" && (
         <MonthlyAttendance />
       )}
 
-      {/* EDIT ATTENDANCE MODAL */}
+      {/* ==============================================
+          ATTENDANCE EDIT MODAL
+      ============================================== */}
 
       {editingRecord && (
         <AttendanceEdit
-          record={editingRecord}
+          record={
+            editingRecord
+          }
           onClose={() =>
             setEditingRecord(null)
           }
@@ -1801,6 +3248,602 @@ export default function Attendance() {
             }
           }}
         />
+      )}
+
+      {/* ==============================================
+          EMPLOYEE PAYMENT EDIT POPUP
+      ============================================== */}
+
+      {wageEmployee && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wage-modal-title"
+            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900"
+          >
+
+            <div className="mb-5 flex items-center justify-between">
+
+              <h2
+                id="wage-modal-title"
+                className="text-xl font-black"
+              >
+                Update Daily Payment
+              </h2>
+
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Close"
+                onClick={() =>
+                  setWageEmployee(null)
+                }
+                className="rounded-lg bg-slate-100 px-3 py-2 font-bold text-slate-600 dark:bg-slate-800 dark:text-white"
+              >
+                ✕
+              </button>
+
+            </div>
+
+            <div className="mb-5 rounded-xl bg-slate-100 p-4 dark:bg-slate-800">
+
+              <p className="text-lg font-bold">
+                {wageEmployee.name}
+              </p>
+
+              <p className="text-sm text-slate-500">
+                {wageEmployee.employeeCode}
+              </p>
+
+              <p className="mt-2 text-sm font-semibold">
+                Working Hours: 8 Hours / Day
+              </p>
+
+            </div>
+
+
+            <form
+              onSubmit={
+                handleUpdateWage
+              }
+              className="space-y-4"
+            >
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  Daily Payment (₹)
+                </label>
+
+                <input
+                  type="number"
+                  min="0.01"
+                  max="1000000"
+                  step="0.01"
+                  required
+                  autoFocus
+                  disabled={busy}
+                  value={
+                    wageForm.dailyWage
+                  }
+                  className={INPUT}
+                  onChange={(e) =>
+                    setWageForm(
+                      (prev) => ({
+                        ...prev,
+
+                        dailyWage:
+                          e.target.value,
+                      })
+                    )
+                  }
+                />
+
+              </div>
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  Applicable From
+                </label>
+
+                <input
+                  type="date"
+                  min={
+                    wageEmployee.joiningDate
+                  }
+                  max={getToday()}
+                  required
+                  disabled={busy}
+                  value={
+                    wageForm.effectiveDate
+                  }
+                  className={INPUT}
+                  onChange={(e) =>
+                    setWageForm(
+                      (prev) => ({
+                        ...prev,
+
+                        effectiveDate:
+                          e.target.value,
+                      })
+                    )
+                  }
+                />
+
+                <p className="mt-2 text-xs text-slate-500">
+                  Payment will be calculated using this rate from the selected date until the next wage rate.
+                </p>
+
+              </div>
+
+              {/* PAYMENT PREVIEW */}
+
+              <div className="grid grid-cols-2 gap-3">
+
+                <div className="rounded-xl bg-emerald-50 p-4 dark:bg-emerald-950">
+
+                  <p className="text-xs font-bold text-emerald-600">
+                    Per Hour
+                  </p>
+
+                  <h3 className="mt-2 text-xl font-black text-emerald-600">
+
+                    {formatMoney(
+                      Number(
+                        wageForm.dailyWage || 0
+                      ) / 8
+                    )}
+
+                  </h3>
+
+                </div>
+
+                <div className="rounded-xl bg-amber-50 p-4 dark:bg-amber-950">
+
+                  <p className="text-xs font-bold text-amber-600">
+                    4 Hours Payment
+                  </p>
+
+                  <h3 className="mt-2 text-xl font-black text-amber-600">
+
+                    {formatMoney(
+                      Number(
+                        wageForm.dailyWage || 0
+                      ) / 2
+                    )}
+
+                  </h3>
+
+                </div>
+
+              </div>
+
+              <div className="flex justify-end gap-3">
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    setWageEmployee(null)
+                  }
+                  className={`${BUTTON} bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-white`}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className={`${BUTTON} bg-blue-600 text-white hover:bg-blue-700`}
+                >
+
+                  {busy
+                    ? "Saving..."
+                    : "Update Payment"}
+
+                </button>
+
+              </div>
+
+            </form>
+
+          </div>
+
+        </div>
+      )}
+
+      {/* ==============================================
+          DAILY ADVANCE PAYMENT POPUP
+      ============================================== */}
+
+      {advanceRecord && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="advance-modal-title"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900"
+          >
+
+            <div className="mb-5 flex items-center justify-between">
+
+              <h2
+                id="advance-modal-title"
+                className="text-xl font-black"
+              >
+                {editingAdvance ? "Edit Advance Payment" : "Advance Payment"}
+              </h2>
+
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Close"
+                onClick={closeAdvanceModal}
+                className="rounded-lg bg-slate-100 px-3 py-2 font-bold text-slate-600 dark:bg-slate-800 dark:text-white"
+              >
+                ✕
+              </button>
+
+            </div>
+
+            {/* EMPLOYEE DETAILS */}
+
+            <div className="mb-5 rounded-xl bg-slate-100 p-4 dark:bg-slate-800">
+
+              <h3 className="text-lg font-bold">
+                {advanceRecord.name}
+              </h3>
+
+              <p className="text-sm text-slate-500">
+                {advanceRecord.employeeCode}
+              </p>
+
+              <p className="mt-2 text-sm font-bold">
+                Date: {advanceRecord.date}
+              </p>
+
+              <div className="mt-4 grid grid-cols-2 gap-3">
+
+                <div>
+
+                  <p className="text-xs text-slate-500">
+                    Earned Payment
+                  </p>
+
+                  <p className="font-bold text-emerald-600">
+
+                    {advanceRecord.paymentPending ||
+                    !advanceRecord.wageConfigured
+                      ? "Pending"
+                      : formatMoney(
+                          advanceRecord.earnedAmount
+                        )}
+
+                  </p>
+
+                </div>
+
+                <div>
+
+                  <p className="text-xs text-slate-500">
+                    Previous Advance
+                  </p>
+
+                  <p className="font-bold text-orange-600">
+
+                    {formatMoney(
+                      advanceRecord.advanceAmount
+                    )}
+
+                  </p>
+
+                </div>
+
+              </div>
+
+            </div>
+
+            {/* PREVIOUS DAILY ADVANCES */}
+
+            {advanceRecord.advancePayments?.length > 0 && (
+              <div className="mb-5">
+
+                <h3 className="mb-3 text-sm font-bold">
+                  Advance Transactions — {advanceRecord.date}
+                </h3>
+
+                <div className="space-y-2">
+
+                  {advanceRecord.advancePayments.map(
+                    (payment, index) => (
+                      <div
+                        key={
+                          payment._id ||
+                          index
+                        }
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm ${
+                          editingAdvance?._id === payment._id
+                            ? "border-blue-400 bg-blue-50 dark:bg-blue-950"
+                            : "border-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+
+                        <div>
+
+                          <p className="font-bold">
+
+                            {payment.remark ||
+                              "Advance Payment"}
+
+                          </p>
+
+                          <p className="text-xs text-slate-500">
+
+                            {payment.paidAt
+                              ? new Date(
+                                  payment.paidAt
+                                ).toLocaleString(
+                                  "en-IN",
+                                  {
+                                    timeZone:
+                                      "Asia/Kolkata",
+                                  }
+                                )
+                              : ""}
+
+                          </p>
+
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <span className="font-bold text-orange-600">
+                            {formatMoney(payment.amountPaise / 100)}
+                          </span>
+
+                          <button
+                            type="button"
+                            disabled={busy || !payment._id}
+                            onClick={() => selectAdvanceForEdit(payment)}
+                            className="rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-200 disabled:opacity-50"
+                          >
+                            {editingAdvance?._id === payment._id ? "Selected" : "Edit"}
+                          </button>
+                        </div>
+
+                      </div>
+                    )
+                  )}
+
+                </div>
+
+              </div>
+            )}
+
+
+            {/* ADVANCE FORM */}
+
+            {editingAdvance && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-blue-50 p-3 text-sm text-blue-800 dark:bg-blue-950 dark:text-blue-200">
+                <span>
+                  Editing existing payment: <strong>{formatMoney(oldAdvancePaise / 100)}</strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={resetAdvanceForm}
+                  className="shrink-0 rounded-lg border border-blue-300 px-3 py-2 font-bold"
+                >
+                  + New Advance
+                </button>
+              </div>
+            )}
+
+            <form
+              onSubmit={
+                handleAdvancePayment
+              }
+              className="space-y-4"
+            >
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  {editingAdvance ? "Updated Advance Amount (₹)" : "New Advance Amount (₹)"}
+                </label>
+
+                <input
+                  type="number"
+                  min="0.01"
+                  max="1000000"
+                  step="0.01"
+                  required
+                  autoFocus
+                  disabled={busy}
+                  placeholder="Enter advance amount"
+                  value={
+                    advanceForm.amount
+                  }
+                  className={INPUT}
+                  onChange={(e) =>
+                    setAdvanceForm(
+                      (prev) => ({
+                        ...prev,
+
+                        amount:
+                          e.target.value,
+                      })
+                    )
+                  }
+                />
+
+              </div>
+
+              <div>
+
+                <label className="mb-1 block text-sm font-bold">
+                  Remark (Optional)
+                </label>
+
+                <textarea
+                  rows={3}
+                  disabled={busy}
+                  placeholder="Enter payment remark..."
+                  maxLength={500}
+                  value={
+                    advanceForm.remark
+                  }
+                  className={INPUT}
+                  onChange={(e) =>
+                    setAdvanceForm(
+                      (prev) => ({
+                        ...prev,
+
+                        remark:
+                          e.target.value,
+                      })
+                    )
+                  }
+                />
+
+              </div>
+
+              {editingAdvance && (
+                <div>
+                  <label className="mb-1 block text-sm font-bold">
+                    Reason for Editing *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    maxLength={500}
+                    disabled={busy}
+                    placeholder="Why are you correcting this payment?"
+                    value={advanceForm.reason}
+                    className={INPUT}
+                    onChange={(e) =>
+                      setAdvanceForm((prev) => ({
+                        ...prev,
+                        reason: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              )}
+
+              {/* ADVANCE CALCULATION */}
+
+              <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+
+                <div className="flex justify-between text-sm">
+
+                  <span>
+                    Previous Advance
+                  </span>
+
+                  <strong>
+
+                    {formatMoney(
+                      advanceRecord.advanceAmount
+                    )}
+
+                  </strong>
+
+                </div>
+
+                <div className="flex justify-between text-sm">
+
+                  <span>
+                    {editingAdvance ? "Updated Transaction" : "New Advance"}
+                  </span>
+
+                  <strong className="text-orange-600">
+
+                    {formatMoney(
+                      advanceForm.amount
+                    )}
+
+                  </strong>
+
+                </div>
+
+                {editingAdvance && (
+                  <div className="flex justify-between text-sm">
+                    <span>Old Transaction (Replaced)</span>
+                    <strong className="text-red-600">
+                      −{formatMoney(oldAdvancePaise / 100)}
+                    </strong>
+                  </div>
+                )}
+
+                <div className="flex justify-between border-t pt-3 text-sm font-bold dark:border-slate-700">
+
+                  <span>
+                    Total Advance
+                  </span>
+
+                  <span className="text-orange-600">
+
+                    {formatMoney(nextAdvancePaise / 100)}
+
+                  </span>
+
+                </div>
+
+                <div className="flex justify-between text-sm font-bold">
+
+                  <span>
+                    Remaining Payment
+                  </span>
+
+                  <span className="text-blue-600">
+
+                    {advanceRecord.paymentPending ||
+                    !advanceRecord.wageConfigured
+                      ? "Pending"
+                      : formatMoney(nextBalancePaise / 100)}
+
+                  </span>
+
+                </div>
+
+              </div>
+
+              <div className="flex justify-end gap-3">
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={closeAdvanceModal}
+                  className={`${BUTTON} bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-white`}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className={`${BUTTON} bg-emerald-600 text-white hover:bg-emerald-700`}
+                >
+
+                  {busy
+                    ? "Saving..."
+                    : editingAdvance
+                      ? "Update Advance"
+                      : "Save Advance"}
+
+                </button>
+
+              </div>
+
+            </form>
+
+          </div>
+
+        </div>
       )}
 
     </div>

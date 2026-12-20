@@ -5,63 +5,46 @@ import React, {
 } from "react";
 
 import { jsPDF } from "jspdf";
-
 import { autoTable } from "jspdf-autotable";
 
 import api from "../services/api";
 
-// =====================================================
-// CURRENT INDIAN MONTH
-// =====================================================
+const CARD =
+  "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900";
 
-const getCurrentMonth = () => {
-  const parts =
-    new Intl.DateTimeFormat(
-      "en-GB",
+const INPUT =
+  "w-full rounded-xl border border-slate-300 bg-white p-3 text-sm outline-none dark:border-slate-700 dark:bg-slate-800";
 
-      {
-        timeZone:
-          "Asia/Kolkata",
+const getCurrentMonth = () =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+  })
+    .formatToParts(new Date())
+    .filter((part) => part.type === "year" || part.type === "month")
+    .map((part) => part.value)
+    .join("-");
 
-        year: "numeric",
+const money = (value) =>
+  Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 
-        month: "2-digit",
-      }
-    ).formatToParts(
-      new Date()
-    );
+const duration = (minutes = 0) => {
+  const value = Number(minutes) || 0;
 
-  const values =
-    Object.fromEntries(
-      parts.map(
-        ({ type, value }) => [
-          type,
-          value,
-        ]
-      )
-    );
-
-  return `${values.year}-${values.month}`;
+  return `${Math.floor(value / 60)}h ${value % 60}m`;
 };
 
-// =====================================================
-// FORMAT TIME
-// =====================================================
+const time = (value) => {
+  if (!value) return "-";
 
-const formatTime = (
-  value
-) => {
-  if (!value) {
-    return "-";
-  }
-
-  return new Date(
-    value
-  ).toLocaleTimeString(
+  return new Date(value).toLocaleTimeString(
     "en-IN",
     {
-      timeZone:
-        "Asia/Kolkata",
+      timeZone: "Asia/Kolkata",
 
       hour: "2-digit",
 
@@ -72,33 +55,13 @@ const formatTime = (
   );
 };
 
-// =====================================================
-// FORMAT WORKING HOURS
-// =====================================================
-
-const formatHours = (
-  minutes
-) => {
-  return `${Math.floor(
-    minutes / 60
-  )}h ${minutes % 60}m`;
-};
-
-// =====================================================
-// MONTHLY ATTENDANCE COMPONENT
-// =====================================================
-
 export default function MonthlyAttendance() {
+
   const [month, setMonth] =
-    useState(
-      getCurrentMonth
-    );
+    useState(getCurrentMonth);
 
   const [reports, setReports] =
     useState([]);
-
-  const [endDate, setEndDate] =
-    useState("");
 
   const [search, setSearch] =
     useState("");
@@ -106,10 +69,10 @@ export default function MonthlyAttendance() {
   const [loading, setLoading] =
     useState(false);
 
-  const [message, setMessage] =
+  const [error, setError] =
     useState("");
 
-  const [error, setError] =
+  const [message, setMessage] =
     useState("");
 
   // ===================================================
@@ -119,51 +82,39 @@ export default function MonthlyAttendance() {
   useEffect(() => {
     let active = true;
 
-    setReports([]);
+    const load = async () => {
+      try {
+        setLoading(true);
+        setError("");
+        setReports([]);
 
-    setEndDate("");
+        const { data } = await api.get(
+          "/attendance/monthly-report",
+          {
+            params: {
+              month,
+            },
+          }
+        );
 
-    setLoading(true);
-
-    setError("");
-
-    setMessage("");
-
-    api.get(
-      "/attendance/monthly-report",
-
-      {
-        params: {
-          month,
-        },
-      }
-    )
-      .then(({ data }) => {
-        if (!active) {
-          return;
+        if (active) {
+          setReports(data.reports || []);
         }
-
-        setReports(
-          data.reports || []
-        );
-
-        setEndDate(
-          data.endDate || ""
-        );
-      })
-      .catch((err) => {
+      } catch (err) {
         if (active) {
           setError(
             err.response?.data?.message ||
-            "Unable to load monthly report."
+              "Unable to load monthly report."
           );
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) {
           setLoading(false);
         }
-      });
+      }
+    };
+
+    load();
 
     return () => {
       active = false;
@@ -171,431 +122,440 @@ export default function MonthlyAttendance() {
   }, [month]);
 
   // ===================================================
-  // FILTER EMPLOYEES
+  // FILTER REPORTS
   // ===================================================
 
-  const filteredReports =
-    useMemo(
-      () =>
-        reports.filter(
-          (employee) =>
-            employee.name
-              .toLowerCase()
-              .includes(
-                search.toLowerCase()
-              ) ||
-            employee.employeeCode
-              .toLowerCase()
-              .includes(
-                search.toLowerCase()
-              )
-        ),
-      [
-        reports,
-        search,
-      ]
+  const filteredReports = useMemo(() => {
+    const term = search.toLowerCase().trim();
+
+    return reports.filter((report) =>
+      String(report.name || "")
+        .toLowerCase()
+        .includes(term) ||
+      String(report.employeeCode || "")
+        .toLowerCase()
+        .includes(term)
     );
+  }, [reports, search]);
 
   // ===================================================
-  // MONTHLY TOTALS
+  // TOTAL CALCULATIONS
   // ===================================================
 
-  const totals = useMemo(() => {
-    return reports.reduce(
-      (sum, report) => ({
-        present:
-          sum.present +
-          report.present,
+  const totals = useMemo(
+    () =>
+      filteredReports.reduce(
+        (result, report) => {
+          result.earned += Math.round(
+            Number(report.totalEarned || 0) * 100
+          );
 
-        halfDay:
-          sum.halfDay +
-          report.halfDay,
+          result.advance += Math.round(
+            Number(report.totalAdvance || 0) * 100
+          );
 
-        absent:
-          sum.absent +
-          report.absent,
+          result.balance += Math.round(
+            Number(report.totalBalance || 0) * 100
+          );
 
-        leave:
-          sum.leave +
-          report.leave,
+          result.minutes += Number(
+            report.workingMinutes || 0
+          );
 
-        workingMinutes:
-          sum.workingMinutes +
-          report.workingMinutes,
-      }),
-      {
-        present: 0,
+          return result;
+        },
+        {
+          earned: 0,
+          advance: 0,
+          balance: 0,
+          minutes: 0,
+        }
+      ),
 
-        halfDay: 0,
-
-        absent: 0,
-
-        leave: 0,
-
-        workingMinutes: 0,
-      }
-    );
-  }, [reports]);
+    [filteredReports]
+  );
 
   // ===================================================
-  // COMMON PDF HEADER
+  // PDF HEADER
   // ===================================================
 
-  const addPDFHeader = (
-    doc,
-    title
-  ) => {
-    doc.setFillColor(
-      30,
-      41,
-      59
-    );
+  const addHeader = (doc, heading) => {
+    const width =
+      doc.internal.pageSize.getWidth();
+
+    doc.setFillColor(15, 23, 42);
 
     doc.rect(
       0,
       0,
-      210,
-      30,
+      width,
+      37,
       "F"
     );
 
-    doc.setTextColor(
-      255,
-      255,
-      255
-    );
+    doc.setTextColor(255, 255, 255);
 
-    doc.setFontSize(20);
+    doc.setFontSize(22);
 
-    doc.setFont(
-      "helvetica",
-      "bold"
-    );
+    doc.setFont("helvetica", "bold");
 
     doc.text(
       "VRAJ CREATION",
-
-      105,
-
-      12,
-
-      {
-        align: "center",
-      }
+      width / 2,
+      13,
+      { align: "center" }
     );
 
-    doc.setFontSize(11);
+    doc.setFontSize(12);
 
     doc.text(
-      title,
-
-      105,
-
-      22,
-
-      {
-        align: "center",
-      }
+      heading,
+      width / 2,
+      23,
+      { align: "center" }
     );
-
-    doc.setTextColor(
-      30,
-      41,
-      59
-    );
-
-    doc.setFontSize(10);
-  };
-
-  // ===================================================
-  // EMPLOYEE MONTHLY PDF
-  // ===================================================
-
-  const generateEmployeePDF = (
-    employee
-  ) => {
-    const doc = new jsPDF();
-
-    addPDFHeader(
-      doc,
-
-      "MONTHLY EMPLOYEE ATTENDANCE REPORT"
-    );
-
-    doc.text(
-      `Employee: ${employee.name}`,
-      15,
-      40
-    );
-
-    doc.text(
-      `Employee Code: ${employee.employeeCode}`,
-      15,
-      47
-    );
-
-    doc.text(
-      `Department: ${employee.department || "-"}`,
-      15,
-      54
-    );
-
-    doc.text(
-      `Reporting Period: ${month}-01 to ${endDate}`,
-      15,
-      61
-    );
-
-    doc.text(
-      "Shift: 08:00 AM - 06:00 PM",
-      15,
-      68
-    );
-
-    // ===============================================
-    // ATTENDANCE SUMMARY TABLE
-    // ===============================================
-
-    autoTable(doc, {
-      startY: 75,
-
-      head: [
-        [
-          "Present",
-          "Half Day",
-          "Absent",
-          "Leave",
-          "Review",
-          "Pending",
-        ],
-      ],
-
-      body: [
-        [
-          employee.present,
-
-          employee.halfDay,
-
-          employee.absent,
-
-          employee.leave,
-
-          employee.review,
-
-          employee.pending,
-        ],
-      ],
-
-      headStyles: {
-        fillColor: [
-          30,
-          41,
-          59,
-        ],
-      },
-
-      styles: {
-        fontSize: 9,
-
-        halign: "center",
-      },
-    });
-
-    let y =
-      doc.lastAutoTable.finalY +
-      10;
-
-    doc.setFont(
-      "helvetica",
-
-      "bold"
-    );
-
-    doc.text(
-      `Total Working Hours: ${formatHours(
-        employee.workingMinutes
-      )}`,
-      15,
-      y
-    );
-
-    doc.text(
-      `Attendance Days: ${employee.totalAttendanceDays}`,
-      15,
-      y + 7
-    );
-
-    doc.setFont(
-      "helvetica",
-
-      "normal"
-    );
-
-    // ===============================================
-    // DAILY ATTENDANCE TABLE
-    // ===============================================
-
-    autoTable(doc, {
-      startY: y + 15,
-
-      head: [
-        [
-          "Date",
-          "Punch In",
-          "Punch Out",
-          "Hours",
-          "Status",
-          "Remark",
-        ],
-      ],
-
-      body: employee.days.map(
-        (day) => [
-          day.date,
-
-          formatTime(
-            day.punchIn
-          ),
-
-          formatTime(
-            day.punchOut
-          ),
-
-          day.punchIn &&
-          day.punchOut
-            ? formatHours(
-                day.workingMinutes
-              )
-            : "-",
-
-          day.status,
-
-          day.remark || "-",
-        ]
-      ),
-
-      styles: {
-        fontSize: 8,
-
-        cellPadding: 2,
-      },
-
-      headStyles: {
-        fillColor: [
-          217,
-          119,
-          6,
-        ],
-      },
-
-      margin: {
-        bottom: 20,
-      },
-    });
-
-    let lastY =
-      doc.lastAutoTable.finalY + 15;
-
-    if (
-      lastY + 35 >
-      doc.internal.pageSize.getHeight()
-    ) {
-      doc.addPage();
-
-      lastY = 20;
-    }
 
     doc.setFontSize(9);
 
     doc.text(
-      "Present = 1 day; Half Day = 0.5 day.",
-      15,
-      lastY
+      `Month: ${month} | Shift: 10:00 AM - 06:00 PM`,
+      width / 2,
+      31,
+      { align: "center" }
     );
 
-    doc.text(
-      "Leave and pending/review records are counted separately.",
-      15,
-      lastY + 5
-    );
+    doc.setTextColor(0, 0, 0);
+  };
 
-    doc.text(
-      "Working hours are recorded within the scheduled shift.",
-      15,
-      lastY + 10
-    );
+  // ===================================================
+  // PDF FOOTER
+  // ===================================================
 
-   
-    const safeCode =
-      employee.employeeCode
-        .replace(
-          /[^a-zA-Z0-9_-]/g,
-          "_"
-        );
+  const addFooter = (doc) => {
+    const pages = doc.getNumberOfPages();
 
-    return {
+    for (
+      let page = 1;
+      page <= pages;
+      page++
+    ) {
+      doc.setPage(page);
+
+      const width =
+        doc.internal.pageSize.getWidth();
+
+      const height =
+        doc.internal.pageSize.getHeight();
+
+      doc.setFontSize(8);
+
+      doc.setTextColor(100);
+
+      doc.text(
+        "Vraj Creation | Employee Payment Report",
+        14,
+        height - 8
+      );
+
+      doc.text(
+        `Page ${page} of ${pages}`,
+        width - 14,
+        height - 8,
+        { align: "right" }
+      );
+    }
+  };
+
+  // ===================================================
+  // EMPLOYEE PDF
+  // ===================================================
+
+  const createEmployeePDF = (report) => {
+    const doc = new jsPDF({
+      orientation: "portrait",
+
+      unit: "mm",
+
+      format: "a4",
+    });
+
+    addHeader(
       doc,
+      "MONTHLY ATTENDANCE & PAYMENT REPORT"
+    );
 
-      fileName:
-        `${safeCode}-Attendance-${month}.pdf`,
-    };
+    doc.setFontSize(10);
+
+    doc.setFont("helvetica", "normal");
+
+    doc.text(
+      `Employee Name: ${report.name}`,
+      14,
+      47
+    );
+
+    doc.text(
+      `Employee Code: ${report.employeeCode}`,
+      14,
+      54
+    );
+
+    doc.text(
+      `Department: ${report.department || "-"}`,
+      14,
+      61
+    );
+
+    autoTable(doc, {
+      startY: 68,
+
+      head: [
+        ["Description", "Details"],
+      ],
+
+      body: [
+        ["Total Days", report.totalDays],
+        ["Present", report.present],
+        ["Half Day", report.halfDay],
+        ["Absent", report.absent],
+        ["Leave", report.leave],
+        ["Attendance Days", report.totalAttendanceDays],
+        [
+          "Total Working Hours",
+          duration(report.workingMinutes),
+        ],
+        [
+          "Total Earned Payment",
+          `Rs. ${money(report.totalEarned)}`,
+        ],
+        [
+          "Total Advance Payment",
+          `Rs. ${money(report.totalAdvance)}`,
+        ],
+        [
+          "Net Remaining Payment",
+          `Rs. ${money(report.totalBalance)}`,
+        ],
+      ],
+
+      theme: "grid",
+
+      headStyles: {
+        fillColor: [15, 23, 42],
+      },
+
+      styles: {
+        fontSize: 9,
+        cellPadding: 3,
+      },
+    });
+
+    // Date-wise attendance and payment
+
+    autoTable(doc, {
+      startY:
+        doc.lastAutoTable.finalY + 8,
+
+      head: [
+        [
+          "Date",
+          "In",
+          "Out",
+          "Hours",
+          "Payment",
+          "Advance",
+          "Balance",
+        ],
+      ],
+
+      body: (report.days || []).map(
+        (day) => [
+          day.date,
+
+          time(day.punchIn),
+
+          time(day.punchOut),
+
+          duration(day.workingMinutes),
+
+          day.paymentPending
+            ? "Pending"
+            : money(day.earnedAmount),
+
+          money(day.advanceAmount),
+
+          day.paymentPending
+            ? "Pending"
+            : money(day.balanceAmount),
+        ]
+      ),
+
+      margin: {
+        top: 14,
+        bottom: 18,
+      },
+
+      theme: "grid",
+
+      headStyles: {
+        fillColor: [15, 23, 42],
+      },
+
+      alternateRowStyles: {
+        fillColor: [248, 250, 252],
+      },
+
+      styles: {
+        fontSize: 8,
+        cellPadding: 2,
+        overflow: "linebreak",
+      },
+    });
+
+    // Individual advance payment transactions
+
+    const advances =
+      (report.days || []).flatMap(
+        (day) =>
+          (day.advancePayments || []).map(
+            (payment) => [
+              day.date,
+
+              `Rs. ${money(
+                payment.amountPaise / 100
+              )}`,
+
+              payment.remark || "-",
+            ]
+          )
+      );
+
+    if (advances.length > 0) {
+      autoTable(doc, {
+        startY:
+          doc.lastAutoTable.finalY + 8,
+
+        head: [
+          [
+            "Advance Date",
+            "Advance Amount",
+            "Remark",
+          ],
+        ],
+
+        body: advances,
+
+        margin: {
+          top: 14,
+          bottom: 18,
+        },
+
+        theme: "grid",
+
+        headStyles: {
+          fillColor: [180, 83, 9],
+        },
+
+        styles: {
+          fontSize: 9,
+          cellPadding: 3,
+        },
+      });
+    }
+
+    // Monthly payment summary
+
+    autoTable(doc, {
+      startY:
+        doc.lastAutoTable.finalY + 8,
+
+      body: [
+        [
+          "TOTAL EARNED",
+          `Rs. ${money(report.totalEarned)}`,
+        ],
+        [
+          "TOTAL ADVANCE",
+          `Rs. ${money(report.totalAdvance)}`,
+        ],
+        [
+          "NET REMAINING",
+          `Rs. ${money(report.totalBalance)}`,
+        ],
+      ],
+
+      theme: "grid",
+
+      margin: {
+        top: 14,
+        bottom: 18,
+      },
+
+      styles: {
+        fontStyle: "bold",
+        fontSize: 10,
+        cellPadding: 4,
+      },
+    });
+
+    if (report.paymentReviewDays > 0) {
+      autoTable(doc, {
+        startY:
+          doc.lastAutoTable.finalY + 4,
+
+        body: [
+          [
+            `Payment review required: ${report.paymentReviewDays} day(s). Totals include verified completed working time only.`,
+          ],
+        ],
+
+        theme: "plain",
+
+        styles: {
+          fontSize: 9,
+          textColor: [180, 83, 9],
+        },
+      });
+    }
+
+    addFooter(doc);
+
+    return doc;
   };
 
   // ===================================================
   // DOWNLOAD EMPLOYEE PDF
   // ===================================================
 
-  const downloadPDF = (
-    employee
-  ) => {
-    const {
-      doc,
-      fileName,
-    } = generateEmployeePDF(
-      employee
-    );
+  const downloadPDF = (report) => {
+    const doc =
+      createEmployeePDF(report);
 
-    doc.save(fileName);
-
-    setMessage(
-      "Attendance PDF generated successfully."
+    doc.save(
+      `${report.employeeCode}-Payment-${month}.pdf`
     );
   };
 
   // ===================================================
-  // WHATSAPP PDF SHARE
+  // SHARE PDF
   // ===================================================
 
-  const shareWhatsApp = async (
-    employee
-  ) => {
+  const sharePDF = async (report) => {
+    const doc =
+      createEmployeePDF(report);
+
+    const fileName =
+      `${report.employeeCode}-Payment-${month}.pdf`;
+
+    const file = new File(
+      [doc.output("blob")],
+      fileName,
+      {
+        type: "application/pdf",
+      }
+    );
+
     try {
-      setError("");
-
-      const {
-        doc,
-        fileName,
-      } = generateEmployeePDF(
-        employee
-      );
-
-      const file = new File(
-        [
-          doc.output("blob"),
-        ],
-
-        fileName,
-
-        {
-          type:
-            "application/pdf",
-        }
-      );
-
-      // ===============================================
-      // SHARE DIRECT PDF WHEN DEVICE SUPPORTS IT
-      // ===============================================
-
       if (
         navigator.share &&
         navigator.canShare?.({
@@ -603,172 +563,119 @@ export default function MonthlyAttendance() {
         })
       ) {
         await navigator.share({
-          title:
-            "Vraj Creation Attendance",
-
           files: [file],
+
+          title: "Employee Monthly Payment",
+
+          text: `Vraj Creation monthly payment report - ${month}`,
         });
 
-        setMessage(
-          "PDF passed to device sharing."
-        );
-
         return;
       }
-
-      // ===============================================
-      // DESKTOP FALLBACK
-      // ===============================================
-
-      doc.save(fileName);
-
-      const text =
-        `Vraj Creation - Monthly Attendance Report (${month}). Please find the attached PDF.`;
-
-      window.open(
-        `https://wa.me/?text=${encodeURIComponent(text)}`,
-
-        "_blank",
-
-        "noopener,noreferrer"
-      );
-
-      setMessage(
-        "PDF downloaded. Select WhatsApp contact and attach the downloaded PDF."
-      );
     } catch (err) {
-      if (
-        err.name === "AbortError"
-      ) {
+      if (err.name === "AbortError") {
         return;
       }
-
-      setError(
-        "Direct sharing unavailable. Download PDF and attach it manually on WhatsApp."
-      );
     }
+
+    doc.save(fileName);
+
+    setMessage(
+      "PDF downloaded. Attach the PDF manually in WhatsApp."
+    );
   };
 
   // ===================================================
-  // ALL EMPLOYEES MONTHLY PDF
+  // ALL EMPLOYEE PDF
   // ===================================================
 
   const downloadAllPDF = () => {
-    const doc = new jsPDF();
+    const doc = new jsPDF({
+      orientation: "landscape",
+      unit: "mm",
+      format: "a4",
+    });
 
-    addPDFHeader(
+    addHeader(
       doc,
-
-      "MONTHLY ATTENDANCE SUMMARY"
-    );
-
-    doc.text(
-      `Period: ${month}-01 to ${endDate}`,
-
-      15,
-
-      40
+      "ALL EMPLOYEES MONTHLY PAYMENT REPORT"
     );
 
     autoTable(doc, {
-      startY: 48,
+      startY: 45,
 
       head: [
         [
+          "Code",
           "Employee",
-
           "Present",
-
           "Half Day",
-
           "Absent",
-
           "Leave",
-
-          "Review",
-
           "Hours",
-
-          "Days",
-
+          "Payment",
+          "Advance",
+          "Balance",
+          "Review Days",
         ],
       ],
 
-      body: reports.map(
-        (employee) => [
-          `${employee.employeeCode} - ${employee.name}`,
-
-          employee.present,
-
-          employee.halfDay,
-
-          employee.absent,
-
-          employee.leave,
-
-          employee.review,
-
-          formatHours(
-            employee.workingMinutes
-          ),
-
-          employee.totalAttendanceDays,
+      body: filteredReports.map(
+        (report) => [
+          report.employeeCode,
+          report.name,
+          report.present,
+          report.halfDay,
+          report.absent,
+          report.leave,
+          duration(report.workingMinutes),
+          money(report.totalEarned),
+          money(report.totalAdvance),
+          money(report.totalBalance),
+          report.paymentReviewDays || 0,
         ]
       ),
 
-      styles: {
-        fontSize: 8,
-      },
+      foot: [
+        [
+          "",
+          "TOTAL",
+          "",
+          "",
+          "",
+          "",
+          duration(totals.minutes),
+          money(totals.earned / 100),
+          money(totals.advance / 100),
+          money(totals.balance / 100),
+          "",
+        ],
+      ],
+
+      theme: "grid",
 
       headStyles: {
-        fillColor: [
-          30,
-          41,
-          59,
-        ],
+        fillColor: [15, 23, 42],
+      },
+
+      footStyles: {
+        fillColor: [15, 23, 42],
+      },
+
+      styles: {
+        fontSize: 9,
+        cellPadding: 3,
+      },
+
+      margin: {
+        bottom: 18,
       },
     });
 
-    let y =
-      doc.lastAutoTable.finalY + 12;
-
-    if (
-      y + 35 >
-      doc.internal.pageSize.getHeight()
-    ) {
-      doc.addPage();
-
-      y = 20;
-    }
-
-    doc.text(
-      `Total Recorded Working Hours: ${formatHours(
-        totals.workingMinutes
-      )}`,
-
-      15,
-
-      y
-    );
-
-    doc.text(
-      `Present: ${totals.present}     Half Day: ${totals.halfDay}`,
-
-      15,
-
-      y + 7
-    );
-
-    doc.text(
-      `Absent: ${totals.absent}     Leave: ${totals.leave}`,
-
-      15,
-
-      y + 14
-    );
+    addFooter(doc);
 
     doc.save(
-      `Vraj-Monthly-Attendance-${month}.pdf`
+      `Vraj-Creation-Monthly-Payment-${month}.pdf`
     );
   };
 
@@ -779,29 +686,28 @@ export default function MonthlyAttendance() {
   return (
     <div className="space-y-5">
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+      <div className={CARD}>
 
-        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
 
           <div>
 
             <h2 className="text-xl font-black">
-              Monthly Attendance Report
+              Monthly Attendance & Payment
             </h2>
 
             <p className="mt-1 text-sm text-slate-500">
-              Employee-wise working hours and attendance summary
+              Working Hours: 10:00 AM – 06:00 PM
             </p>
 
           </div>
 
           <button
             type="button"
-            onClick={downloadAllPDF}
             disabled={
-              loading ||
-              !reports.length
+              loading || !filteredReports.length
             }
+            onClick={downloadAllPDF}
             className="rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
           >
             Download All Employees PDF
@@ -809,212 +715,194 @@ export default function MonthlyAttendance() {
 
         </div>
 
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
+        <div className="mt-5 grid gap-3 md:grid-cols-2">
 
-          <div>
+          <input
+            type="month"
+            max={getCurrentMonth()}
+            value={month}
+            onChange={(e) =>
+              setMonth(
+                e.target.value || getCurrentMonth()
+              )
+            }
+            className={INPUT}
+          />
 
-            <label className="mb-1 block text-sm font-bold">
-              Select Month
-            </label>
-
-            <input
-              type="month"
-              value={month}
-              max={getCurrentMonth()}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setMonth(
-                    e.target.value
-                  );
-                }
-              }}
-              className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800"
-            />
-
-          </div>
-
-          <div>
-
-            <label className="mb-1 block text-sm font-bold">
-              Search Employee
-            </label>
-
-            <input
-              type="text"
-              placeholder="Employee name or code..."
-              value={search}
-              onChange={(e) =>
-                setSearch(
-                  e.target.value
-                )
-              }
-              className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800"
-            />
-
-          </div>
+          <input
+            type="search"
+            placeholder="Search employee..."
+            value={search}
+            onChange={(e) =>
+              setSearch(e.target.value)
+            }
+            className={INPUT}
+          />
 
         </div>
 
       </div>
-
-      {/* SUMMARY CARDS */}
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-
-        {[
-          [
-            "Total Present",
-            totals.present,
-          ],
-
-          [
-            "Total Half Days",
-            totals.halfDay,
-          ],
-
-          [
-            "Total Absent",
-            totals.absent,
-          ],
-
-          [
-            "Total Leave",
-            totals.leave,
-          ],
-
-          [
-            "Working Hours",
-            formatHours(
-              totals.workingMinutes
-            ),
-          ],
-        ].map(
-          ([label, value]) => (
-            <div
-              key={label}
-              className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"
-            >
-
-              <p className="text-xs font-bold text-slate-500">
-                {label}
-              </p>
-
-              <p className="mt-2 text-2xl font-black">
-                {value}
-              </p>
-
-            </div>
-          )
-        )}
-
-      </div>
-
-      {message && (
-        <div className="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-700">
-          {message}
-        </div>
-      )}
 
       {error && (
-        <div className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
+        <div className="rounded-xl bg-red-50 p-4 text-red-600">
           {error}
         </div>
       )}
 
+      {message && (
+        <div className="rounded-xl bg-blue-50 p-4 text-blue-700">
+          {message}
+        </div>
+      )}
+
+      {/* PAYMENT SUMMARY */}
+
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+
+        {[
+          [
+            "Total Working Hours",
+            duration(totals.minutes),
+            "text-slate-500",
+          ],
+          [
+            "Total Payment",
+            `₹${money(totals.earned / 100)}`,
+            "text-emerald-600",
+          ],
+          [
+            "Total Advance",
+            `₹${money(totals.advance / 100)}`,
+            "text-orange-600",
+          ],
+          [
+            "Net Remaining",
+            `₹${money(totals.balance / 100)}`,
+            "text-blue-600",
+          ],
+        ].map(([label, value, color]) => (
+          <div
+            key={label}
+            className={CARD}
+          >
+
+            <p className="text-sm text-slate-500">
+              {label}
+            </p>
+
+            <h2 className={`mt-2 text-2xl font-black ${color}`}>
+              {value}
+            </h2>
+
+          </div>
+        ))}
+
+      </div>
+
+      {filteredReports.some(
+        (report) => report.paymentReviewDays > 0
+      ) && (
+        <p className="rounded-xl bg-amber-50 p-4 text-sm text-amber-700">
+          Some employee payments require review.
+          Please complete missing attendance or
+          daily wage before final payment.
+        </p>
+      )}
+
       {/* MONTHLY REPORT TABLE */}
 
-      <div className="overflow-x-auto rounded-2xl border bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+      <div className={CARD}>
 
-        <table className="w-full min-w-[1100px] text-left text-sm">
+        <div className="overflow-x-auto">
 
-          <thead>
+          <table className="w-full min-w-[1200px] text-left text-sm">
 
-            <tr className="border-b bg-slate-100 dark:bg-slate-800">
+            <thead className="bg-slate-100 dark:bg-slate-800">
 
-              {[
-                "Employee",
+              <tr>
 
-                "Present",
-
-                "Half Day",
-
-                "Absent",
-
-                "Leave",
-
-                "Review",
-
-                "Hours",
-
-                "Attendance Days",
-
-                "Action",
-              ].map(
-                (title) => (
+                {[
+                  "Employee",
+                  "Present",
+                  "Half Day",
+                  "Absent",
+                  "Leave",
+                  "Working Hours",
+                  "Payment",
+                  "Advance",
+                  "Remaining",
+                  "Action",
+                ].map((heading) => (
                   <th
-                    key={title}
+                    key={heading}
                     className="p-3"
                   >
-                    {title}
+                    {heading}
                   </th>
-                )
-              )}
+                ))}
 
-            </tr>
+              </tr>
 
-          </thead>
+            </thead>
 
-          <tbody>
+            <tbody>
 
-            {filteredReports.map(
-              (employee) => (
+              {filteredReports.map((report) => (
                 <tr
-                  key={
-                    employee.employeeId
-                  }
-                  className="border-b"
+                  key={report.employeeId}
+                  className="border-b border-slate-200 dark:border-slate-700"
                 >
 
                   <td className="p-3">
 
                     <p className="font-bold">
-                      {employee.name}
+                      {report.name}
                     </p>
 
                     <p className="text-xs text-slate-500">
-                      {employee.employeeCode}
+                      {report.employeeCode}
                     </p>
 
                   </td>
 
-                  <td className="p-3 font-bold text-emerald-600">
-                    {employee.present}
-                  </td>
-
-                  <td className="p-3 font-bold text-amber-600">
-                    {employee.halfDay}
-                  </td>
-
-                  <td className="p-3 font-bold text-red-600">
-                    {employee.absent}
-                  </td>
-
-                  <td className="p-3 font-bold text-blue-600">
-                    {employee.leave}
+                  <td className="p-3">
+                    {report.present}
                   </td>
 
                   <td className="p-3">
-                    {employee.review}
+                    {report.halfDay}
                   </td>
 
-                  <td className="p-3 font-semibold">
-                    {formatHours(
-                      employee.workingMinutes
+                  <td className="p-3">
+                    {report.absent}
+                  </td>
+
+                  <td className="p-3">
+                    {report.leave}
+                  </td>
+
+                  <td className="p-3">
+                    {duration(report.workingMinutes)}
+                  </td>
+
+                  <td className="p-3 font-bold text-emerald-600">
+                    ₹{money(report.totalEarned)}
+                  </td>
+
+                  <td className="p-3 font-bold text-orange-600">
+                    ₹{money(report.totalAdvance)}
+                  </td>
+
+                  <td className="p-3 font-bold text-blue-600">
+
+                    ₹{money(report.totalBalance)}
+
+                    {report.paymentReviewDays > 0 && (
+                      <p className="text-xs text-amber-600">
+                        Review required
+                      </p>
                     )}
-                  </td>
 
-                  <td className="p-3 font-black">
-                    {employee.totalAttendanceDays}
                   </td>
 
                   <td className="p-3">
@@ -1024,11 +912,9 @@ export default function MonthlyAttendance() {
                       <button
                         type="button"
                         onClick={() =>
-                          downloadPDF(
-                            employee
-                          )
+                          downloadPDF(report)
                         }
-                        className="rounded-lg bg-blue-100 px-3 py-2 text-xs font-bold text-blue-700"
+                        className="rounded-lg bg-blue-100 px-3 py-2 font-bold text-blue-700"
                       >
                         PDF
                       </button>
@@ -1036,11 +922,9 @@ export default function MonthlyAttendance() {
                       <button
                         type="button"
                         onClick={() =>
-                          shareWhatsApp(
-                            employee
-                          )
+                          sharePDF(report)
                         }
-                        className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
+                        className="rounded-lg bg-emerald-100 px-3 py-2 font-bold text-emerald-700"
                       >
                         WhatsApp
                       </button>
@@ -1050,27 +934,28 @@ export default function MonthlyAttendance() {
                   </td>
 
                 </tr>
-              )
-            )}
+              ))}
 
-            {!filteredReports.length && (
-              <tr>
+              {!filteredReports.length && (
+                <tr>
 
-                <td
-                  colSpan={9}
-                  className="p-10 text-center text-slate-500"
-                >
-                  {loading
-                    ? "Loading monthly report..."
-                    : "No records found."}
-                </td>
+                  <td
+                    colSpan={10}
+                    className="p-10 text-center text-slate-500"
+                  >
+                    {loading
+                      ? "Loading monthly report..."
+                      : "No employee report found."}
+                  </td>
 
-              </tr>
-            )}
+                </tr>
+              )}
 
-          </tbody>
+            </tbody>
 
-        </table>
+          </table>
+
+        </div>
 
       </div>
 

@@ -273,6 +273,7 @@ const attendanceSchema = new mongoose.Schema(
       enum: [
         "Face",
         "Manual",
+        "Auto", 
         null,
       ],
       default: null,

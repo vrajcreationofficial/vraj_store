@@ -488,6 +488,31 @@ export default function Attendance() {
     tab,
   ]);
 
+  // Refresh daily attendance after the backend scheduler runs.
+  useEffect(() => {
+    if (!isAdmin || tab !== "records" || busy || editingRecord || advanceRecord || wageEmployee) return;
+    let active = true;
+    let inFlight = false;
+    const refresh = async () => {
+      if (!active || inFlight || document.hidden) return;
+      inFlight = true;
+      const requestId = ++recordsRequest.current;
+      try {
+        const { data } = await api.get("/attendance/records", { params: { date } });
+        if (active && requestId === recordsRequest.current) {
+          setRecords(data.records || []);
+        }
+      } catch {
+        // Keep existing records if a background refresh fails.
+      } finally {
+        if (active && requestId === recordsRequest.current) setRecordsLoading(false);
+        inFlight = false;
+      }
+    };
+    const timer = setInterval(refresh, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [isAdmin, tab, date, busy, editingRecord, advanceRecord, wageEmployee]);
+
   // ===================================================
   // STOP CAMERA
   // ===================================================
@@ -1645,7 +1670,7 @@ export default function Attendance() {
 
         <div className="rounded-xl bg-amber-100 px-4 py-3 text-sm font-bold text-amber-700">
 
-          Working Hours: 10:00 AM – 06:00 PM
+          Working Hours: 10:00 AM – 06:00 PM (Auto Punch Out)
 
         </div>
 
@@ -2982,6 +3007,11 @@ export default function Attendance() {
 
                           {formatTime(
                             record.punchOut
+                          )}
+                          {record.punchOutMethod === "Auto" && (
+                            <span className="mt-1 block w-fit rounded-md bg-blue-100 px-2 py-1 text-xs font-bold text-blue-700">
+                              Auto Punch Out
+                            </span>
                           )}
 
                         </td>
